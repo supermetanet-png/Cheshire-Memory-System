@@ -32,6 +32,7 @@ services:
     volumes:
       - ./backend:/app
       - ./database:/database_scripts
+      - ./:/app/frontend_files # Mapeia a raiz (onde está index.html) para ser servido
     ports:
       - "8000:8000"
     environment:

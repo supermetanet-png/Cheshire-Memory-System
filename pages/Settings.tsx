@@ -8,7 +8,11 @@ const ModelCard = ({ title, description, active, locked, type, icon: Icon }: any
         <Icon className={`w-5 h-5 ${active ? 'text-blue-400' : 'text-gray-400'}`} />
         <h3 className="font-semibold text-white">{title}</h3>
       </div>
-      {locked && <Shield className="w-4 h-4 text-yellow-500" title="System Locked (High Fidelity Required)" />}
+      {locked && (
+        <div title="System Locked (High Fidelity Required)">
+          <Shield className="w-4 h-4 text-yellow-500" />
+        </div>
+      )}
       {active && !locked && <div className="w-2 h-2 rounded-full bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.5)]"></div>}
     </div>
     <p className="text-sm text-gray-400 mb-3">{description}</p>

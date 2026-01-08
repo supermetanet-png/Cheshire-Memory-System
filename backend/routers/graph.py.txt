@@ -2,46 +2,102 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from core.database import get_db
-# In a strict environment, import get_current_user
-# from routers.auth import get_current_user
+import json
+from datetime import datetime
 
 router = APIRouter()
 
 @router.get("/graph-data")
-async def get_graph_data(limit: int = 50, db: Session = Depends(get_db)):
+async def get_graph_data(limit: int = 100, db: Session = Depends(get_db)):
     """
     Returns nodes and edges from the REAL external database.
-    Nodes = Actors, Semantic Clusters
-    Edges = Relationships (Atomic Facts)
+    Optimized for visualization.
     """
-    
-    nodes = []
+    nodes_dict = {}
     links = []
     
     try:
-        # 1. Get Actors (from Raw Events)
+        # 1. Get Actors
         actors = db.execute(text("SELECT DISTINCT actor_id FROM raw_events LIMIT :limit"), {"limit": limit}).fetchall()
         for a in actors:
-            nodes.append({"id": a[0], "group": "actor", "radius": 10})
+            aid = str(a[0])
+            nodes_dict[aid] = {"id": aid, "group": "actor", "radius": 15, "label": aid[:8]}
 
         # 2. Get Facts (Edges)
-        facts = db.execute(text("SELECT subject, predicate, object, id FROM atomic_facts LIMIT :limit"), {"limit": limit}).fetchall()
+        facts = db.execute(text("""
+            SELECT id, subject, predicate, object, confidence 
+            FROM atomic_facts 
+            WHERE is_active = TRUE 
+            ORDER BY created_at DESC 
+            LIMIT :limit
+        """), {"limit": limit}).fetchall()
         
         for f in facts:
-            # Ensure 'object' node exists if it's a concept
-            obj_id = f.object
-            # Simple check if node exists
-            if not any(n['id'] == obj_id for n in nodes):
-                 nodes.append({"id": obj_id, "group": "concept", "radius": 5})
+            # Create Subject Node (if not exists as actor)
+            subj = str(f.subject)
+            if subj not in nodes_dict:
+                nodes_dict[subj] = {"id": subj, "group": "concept", "radius": 8, "label": subj}
+            
+            # Create Object Node
+            obj = str(f.object)
+            if obj not in nodes_dict:
+                nodes_dict[obj] = {"id": obj, "group": "concept", "radius": 8, "label": obj}
                  
             links.append({
-                "source": f.subject,
-                "target": obj_id,
+                "source": subj,
+                "target": obj,
                 "label": f.predicate,
-                "value": 1
+                "value": f.confidence
             })
             
-        return {"nodes": nodes, "links": links}
+        return {"nodes": list(nodes_dict.values()), "links": links}
     except Exception as e:
         print(f"Graph Data Error: {e}")
         return {"nodes": [], "links": []}
+
+@router.get("/activity-logs")
+async def get_activity_logs(limit: int = 20, db: Session = Depends(get_db)):
+    """
+    Returns recent ingestion activity for the console stream.
+    """
+    try:
+        events = db.execute(text("""
+            SELECT id, platform, event_type, created_at, processing_stage, actor_id 
+            FROM raw_events 
+            ORDER BY created_at DESC 
+            LIMIT :limit
+        """), {"limit": limit}).fetchall()
+        
+        logs = []
+        for e in events:
+            logs.append({
+                "id": str(e.id),
+                "platform": e.platform,
+                "type": e.event_type,
+                "timestamp": e.created_at.strftime("%H:%M:%S"),
+                "stage": e.processing_stage,
+                "actor": e.actor_id
+            })
+        return logs
+    except Exception as e:
+        print(f"Log Error: {e}")
+        return []
+
+@router.get("/stats/history")
+async def get_stats_history(db: Session = Depends(get_db)):
+    """
+    Returns aggregation of events per hour for the chart.
+    """
+    try:
+        # PostgreSQL specific date truncation
+        data = db.execute(text("""
+            SELECT to_char(created_at, 'HH24:00') as hour, COUNT(*) 
+            FROM raw_events 
+            WHERE created_at > NOW() - INTERVAL '24 hours' 
+            GROUP BY 1 
+            ORDER BY 1
+        """)).fetchall()
+        
+        return [{"time": row[0], "events": row[1]} for row in data]
+    except Exception as e:
+        return []

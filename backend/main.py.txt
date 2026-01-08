@@ -1,5 +1,7 @@
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from sqlalchemy import text
 from routers import ingest, retrieve, graph, auth, signals
 from core.config import settings
@@ -44,15 +46,17 @@ def startup_db_check():
             print("Tables missing. Running init.sql on External DB...")
             db.rollback()
             # Read init.sql
-            with open("/database_scripts/init.sql", "r") as f:
-                sql_script = f.read()
-                # Simple split by ; isn't perfect for all PL/SQL but works for this schema
-                statements = sql_script.split(';')
-                for statement in statements:
-                    if statement.strip():
-                        db.execute(text(statement))
-                db.commit()
-            print("Database initialized successfully.")
+            try:
+                with open("/database_scripts/init.sql", "r") as f:
+                    sql_script = f.read()
+                    statements = sql_script.split(';')
+                    for statement in statements:
+                        if statement.strip():
+                            db.execute(text(statement))
+                    db.commit()
+                print("Database initialized successfully.")
+            except FileNotFoundError:
+                print("Init script not found, assuming manual migration.")
     except Exception as e:
         print(f"Database Initialization Failed: {e}")
     finally:
@@ -63,8 +67,17 @@ app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(ingest.router, prefix=settings.API_V1_STR, tags=["ingestion"])
 app.include_router(retrieve.router, prefix="/cheshire", tags=["retrieval"])
 app.include_router(graph.router, prefix="/cheshire", tags=["graph"])
-app.include_router(signals.router, prefix=settings.API_V1_STR, tags=["signals"]) # New High Fidelity Endpoint
+app.include_router(signals.router, prefix=settings.API_V1_STR, tags=["signals"]) 
 
 @app.get("/health")
 def health_check():
     return {"status": "operational", "system": "Cascata Memory High-Fidelity"}
+
+# Serve Frontend (SPA)
+# Mounts the 'frontend_files' volume (which maps to project root) to be served statically
+# This allows serving .tsx files for the browser babel transpiler
+app.mount("/src", StaticFiles(directory="/app/frontend_files"), name="src")
+
+@app.get("/")
+async def serve_spa():
+    return FileResponse("/app/frontend_files/index.html")

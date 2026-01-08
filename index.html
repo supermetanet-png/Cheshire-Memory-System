@@ -6,6 +6,10 @@
     <title>Cascata Memory Control</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    
+    <!-- Babel Standalone for in-browser TSX compilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
     <script>
       tailwind.config = {
         theme: {
@@ -48,21 +52,46 @@
       ::-webkit-scrollbar-thumb:hover {
         background: #475569; 
       }
+      .graph-container canvas {
+        outline: none;
+      }
     </style>
   <script type="importmap">
 {
   "imports": {
-    "react/": "https://esm.sh/react@^19.2.3/",
-    "react": "https://esm.sh/react@^19.2.3",
-    "lucide-react": "https://esm.sh/lucide-react@^0.562.0",
-    "react-dom/": "https://esm.sh/react-dom@^19.2.3/",
-    "n8n-workflow": "https://esm.sh/n8n-workflow@^2.2.3",
-    "@langchain/classic/": "https://esm.sh/@langchain/classic@^1.0.8/"
+    "react/": "https://esm.sh/react@18.2.0/",
+    "react": "https://esm.sh/react@18.2.0",
+    "lucide-react": "https://esm.sh/lucide-react@0.263.1",
+    "react-dom/": "https://esm.sh/react-dom@18.2.0/",
+    "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+    "n8n-workflow": "https://esm.sh/n8n-workflow@2.2.3",
+    "@langchain/classic/": "https://esm.sh/@langchain/classic@1.0.8/",
+    "recharts": "https://esm.sh/recharts@2.12.0?external=react,react-dom",
+    "d3": "https://esm.sh/d3@7.9.0"
   }
 }
 </script>
 </head>
   <body>
     <div id="root"></div>
+    
+    <!-- Load App.tsx via Babel -->
+    <script type="text/babel" data-type="module" data-presets="react,typescript">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import App from '/src/App.tsx';
+
+      const rootElement = document.getElementById('root');
+      if (!rootElement) {
+        throw new Error("Could not find root element to mount to");
+      }
+
+      const root = createRoot(rootElement);
+      root.render(
+        <React.StrictMode>
+          <App />
+        </React.StrictMode>
+      );
+    </script>
   </body>
 </html>

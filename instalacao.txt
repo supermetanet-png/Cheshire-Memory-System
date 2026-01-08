@@ -1,0 +1,76 @@
+# ==========================================
+# GUIA DE INSTALAÇÃO - CASCATA MEMORY SYSTEM
+# ==========================================
+
+# 1. CLONAR REPOSITÓRIO
+# ---------------------
+git clone https://github.com/supermetanet-png/Cheshire-Memory-System.git
+cd Cheshire-Memory-System
+
+# 2. RESTAURAR ARQUIVOS PROTEGIDOS
+# O ambiente de desenvolvimento adiciona .txt ao final de arquivos sensíveis
+# ou de configuração para evitar bloqueios de segurança. 
+# Execute os comandos abaixo para restaurar os nomes originais.
+
+
+# --- Infraestrutura & Configuração ---
+mv .env.txt .env
+mv docker-compose.yml.txt docker-compose.yml
+mv database/init.sql.txt database/init.sql
+mv backend/Dockerfile.txt backend/Dockerfile
+mv backend/requirements.txt.txt backend/requirements.txt
+mv backend/models.py.txt backend/models.py
+
+
+# --- Código Python (Backend Core) ---
+mv backend/main.py.txt backend/main.py
+mv backend/worker.py.txt backend/worker.py
+mv backend/core/config.py.txt backend/core/config.py
+mv backend/core/database.py.txt backend/core/database.py
+mv backend/core/security.py.txt backend/core/security.py
+mv backend/core/vector_store.py.txt backend/core/vector_store.py
+
+# --- Código Python (Routers) ---
+mv backend/routers/auth.py.txt backend/routers/auth.py
+mv backend/routers/graph.py.txt backend/routers/graph.py
+mv backend/routers/ingest.py.txt backend/routers/ingest.py
+mv backend/routers/retrieve.py.txt backend/routers/retrieve.py
+mv backend/routers/signals.py.txt backend/routers/signals.py
+
+# --- Código Python (Workers & Utils) ---
+mv backend/utils/ml_engine.py.txt backend/utils/ml_engine.py
+mv backend/workers/consolidation_worker.py.txt backend/workers/consolidation_worker.py
+mv backend/workers/ingestion_worker.py.txt backend/workers/ingestion_worker.py
+mv backend/workers/maintenance_worker.py.txt backend/workers/maintenance_worker.py
+mv backend/workers/signal_worker.py.txt backend/workers/signal_worker.py
+mv backend/scripts/train_pca.py.txt backend/scripts/train_pca.py
+
+# --- Backups (Opcional) ---
+# Se desejar restaurar os backups
+# mv backup/backups/consolidation_worker_backup.py.txt backup/backups/consolidation_worker_backup.py
+# mv backup/backups/ml_engine_backup.py.txt backup/backups/ml_engine_backup.py
+# mv backup/backups/retrieve_backup.py.txt backup/backups/retrieve_backup.py
+
+# --- Utilitários ---
+# O normalizador é código JS para ser usado no n8n, mas podemos renomear para referência
+mv normalizador.txt normalizador.js
+
+# 3. CONFIGURAÇÃO
+# ---------------
+# Edite o arquivo .env com suas chaves reais
+# nano .env
+
+# 4. INICIALIZAÇÃO
+# ----------------
+# Subir os containers (API, Banco Vetorial, Redis, Workers)
+docker compose up -d --build
+
+# 5. VERIFICAÇÃO
+# --------------
+# Verifique se todos os containers estão rodando
+docker ps
+
+# Logs da API
+docker logs -f cascata_api
+
+# O sistema estará disponível em: http://localhost:8000/docs

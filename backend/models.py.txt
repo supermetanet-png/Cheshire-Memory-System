@@ -1,0 +1,93 @@
+from sqlalchemy import Column, String, Float, Boolean, Integer, ForeignKey, DateTime, Text, JSON
+from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+from core.database import Base
+import uuid
+
+class RawEvent(Base):
+    __tablename__ = "raw_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    platform = Column(String, nullable=False)
+    event_type = Column(String, nullable=False)
+    actor_id = Column(String, nullable=False)
+    conversation_thread = Column(String)
+    content_hash = Column(String, unique=True)
+    payload = Column(JSONB, nullable=False)
+    processing_stage = Column(String, default='pending')
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    processed_at = Column(DateTime(timezone=True))
+
+class SemanticCluster(Base):
+    __tablename__ = "semantic_clusters"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    cluster_type = Column(String, default='topic')
+    title = Column(String, nullable=False)
+    summary = Column(Text)
+    facts_json = Column(JSONB, default=[])
+    importance = Column(Float, default=0.3)
+    certainty = Column(Float, default=0.5)
+    recency_weight = Column(Float, default=1.0)
+    related_actors = Column(ARRAY(Text))
+    conversation_threads = Column(ARRAY(Text))
+    last_accessed = Column(DateTime(timezone=True), server_default=func.now())
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    access_count = Column(Integer, default=0)
+
+class AtomicFact(Base):
+    __tablename__ = "atomic_facts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    subject = Column(Text, nullable=False)
+    predicate = Column(Text, nullable=False)
+    object = Column(Text, nullable=False)
+    scope_context = Column(Text, default='general')
+    fact_type = Column(Text)
+    confidence = Column(Float, default=0.5)
+    validation_count = Column(Integer, default=0)
+    contradiction_count = Column(Integer, default=0)
+    source_event_id = Column(UUID(as_uuid=True), ForeignKey('raw_events.id'))
+    cluster_id = Column(UUID(as_uuid=True), ForeignKey('semantic_clusters.id'))
+    fact_metadata = Column(JSONB, default={}) # RENAMED FROM metadata
+    valid_from = Column(DateTime(timezone=True), server_default=func.now())
+    last_validated = Column(DateTime(timezone=True))
+    is_active = Column(Boolean, default=True)
+
+class KnowledgeNode(Base):
+    __tablename__ = "knowledge_nodes"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    node_type = Column(Text)
+    label = Column(Text, nullable=False)
+    description = Column(Text)
+    properties = Column(JSONB, default={})
+    certainty = Column(Float, default=0.5)
+    importance = Column(Float, default=0.3)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    last_updated = Column(DateTime(timezone=True), server_default=func.now())
+
+class ValidationSignal(Base):
+    __tablename__ = "validation_signals"
+    
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    signal_type = Column(Text, nullable=False)
+    target_type = Column(Text, nullable=False)
+    target_id = Column(UUID(as_uuid=True), nullable=False)
+    weight = Column(Float, default=1.0)
+    source = Column(Text, nullable=False)
+    actor_id = Column(Text)
+    evidence = Column(JSONB, default={})
+    processed = Column(Boolean, default=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+class ContradictionFlag(Base):
+    __tablename__ = "contradiction_flags"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    fact_a_id = Column(UUID(as_uuid=True), ForeignKey('atomic_facts.id'))
+    fact_b_id = Column(UUID(as_uuid=True), ForeignKey('atomic_facts.id'))
+    severity = Column(Text, default='high')
+    status = Column(Text, default='pending_review')
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
