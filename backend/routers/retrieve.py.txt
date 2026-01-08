@@ -5,10 +5,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 import numpy as np
 import json
+from datetime import datetime, timezone
 
 from core.database import get_db
 from core.vector_store import qdrant_client
-from utils.ml_engine import generate_embedding, generate_fingerprint, rerank_pairs
+from utils.ml_engine import generate_embedding, rerank_pairs, IntentionClassifier
 
 router = APIRouter()
 
@@ -25,83 +26,192 @@ async def retrieve_context(
     db: Session = Depends(get_db)
 ):
     """
-    High-Fidelity Retrieval Pipeline
-    Returns: Facts matched by semantic relevance, enriched with Context Scope.
+    High-Fidelity Retrieval Pipeline V3 (Adaptive + Graph-First)
+    
+    Adaptive Strategy:
+    1. Classify Intent (Fast vs Deep).
+    2. Fast Lane: Vector -> Threshold -> Return.
+    3. Deep Lane: Vector -> Entity Extraction -> Graph Expansion -> Rerank -> Scoring.
     """
     
+    # 0. Embedding & Classification
     query_vec = generate_embedding(payload.query)
+    intent = IntentionClassifier.classify(payload.query)
     
-    response_context = {"facts": [], "summaries": [], "consolidated_knowledge": []}
+    response_context = {
+        "facts": [], 
+        "consolidated_knowledge": [], 
+        "pipeline_metadata": {"mode": intent}
+    }
 
     try:
-        # Search Semantic Vectors
+        # --- STAGE 1: BROAD SEARCH (High Recall) ---
+        # Fetch slightly more for Deep Lane to allow Reranker to work
+        limit = 10 if intent == 'fast' else 40 
         hits_semantic = qdrant_client.search(
             collection_name="semantic_vectors",
             query_vector=query_vec,
-            limit=20,
-            score_threshold=0.65
+            limit=limit,
+            score_threshold=0.6 if intent == 'fast' else 0.45 
         )
         
+        if not hits_semantic:
+            return {"query": payload.query, "context": response_context}
+
+        # --- BRANCH: FAST LANE (Cost Saver) ---
+        if intent == 'fast':
+            # Just map the Qdrant hits to IDs and fetch facts directly
+            ref_ids = [hit.payload.get('ref_id') for hit in hits_semantic]
+            facts = db.execute(text("""
+                SELECT subject, predicate, object, confidence, scope_context 
+                FROM atomic_facts 
+                WHERE source_event_id = ANY(:ids) AND is_active = TRUE
+                ORDER BY confidence DESC LIMIT 5
+            """), {"ids": ref_ids}).fetchall()
+            
+            for f in facts:
+                 response_context["facts"].append({
+                    "text": f"{f.subject} {f.predicate} {f.object}",
+                    "confidence": f.confidence,
+                    "scope": f.scope_context
+                })
+            return {"query": payload.query, "context": response_context}
+
+
+        # --- BRANCH: DEEP LANE (Graph-First + Rerank) ---
+        
+        # 1. Map Initial Candidates
         candidates_content = []
         hit_map = {}
+        initial_entities = set()
         
         for hit in hits_semantic:
             content = hit.payload.get('content', '')
             ref_id = hit.payload.get('ref_id')
             candidates_content.append(content)
-            hit_map[content] = {"id": ref_id, "type": hit.payload.get('ref_type')}
-            
-        # Reranking
-        scores = rerank_pairs(payload.query, candidates_content)
-        top_indices = np.argsort(scores)[::-1][:8]
+            hit_map[ref_id] = {
+                "content": content, 
+                "semantic_score": hit.score,
+                "type": hit.payload.get('ref_type')
+            }
         
-        selected_ids = []
-        for idx in top_indices:
-            if scores[idx] > 0.1: 
-                content = candidates_content[idx]
-                selected_ids.append(hit_map[content]["id"])
-
-        if selected_ids:
-            # Fetch Facts with SCOPE
-            facts = db.execute(text("""
-                SELECT subject, predicate, object, confidence, fact_type, scope_context
-                FROM atomic_facts 
-                WHERE (source_event_id = ANY(:ids) OR cluster_id = ANY(:ids))
+        # 2. GRAPH EXPANSION (The "Graph-First" Logic)
+        # Extract entities from the top vector hits (cheap entity extraction)
+        # Then hop 1 step in SQL to find related facts/concepts
+        
+        # Fetch entities (Subject/Object) from the vector hits
+        vector_ids = list(hit_map.keys())
+        seed_facts = db.execute(text("""
+            SELECT subject, object FROM atomic_facts 
+            WHERE source_event_id = ANY(:ids)
+        """), {"ids": vector_ids}).fetchall()
+        
+        for sf in seed_facts:
+            initial_entities.add(sf.subject)
+            initial_entities.add(sf.object)
+            
+        # Graph Hop SQL: Find facts connected to these entities
+        if initial_entities:
+            expanded_facts = db.execute(text("""
+                SELECT id, subject, predicate, object, confidence, scope_context, 'graph_expanded' as source
+                FROM atomic_facts
+                WHERE (subject = ANY(:ents) OR object = ANY(:ents))
                 AND is_active = TRUE
-                ORDER BY confidence DESC
-            """), {"ids": selected_ids}).fetchall()
+                AND source_event_id != ALL(:exclude_ids) -- Don't fetch what we already have
+                ORDER BY confidence DESC LIMIT 20
+            """), {"ents": list(initial_entities), "exclude_ids": vector_ids}).fetchall()
             
-            for f in facts:
-                # We present the scope clearly so the LLM can decide "It depends..."
-                text_repr = f"{f.subject} {f.predicate} {f.object}"
-                if f.scope_context and f.scope_context != 'general':
-                    text_repr += f" (Context: {f.scope_context})"
-                
-                response_context["facts"].append({
-                    "text": text_repr,
-                    "confidence": f.confidence,
-                    "type": f.fact_type,
-                    "scope": f.scope_context
-                })
-                
-            # Fetch Nodes
-            nodes = db.execute(text("""
-                SELECT label, description, properties, certainty
-                FROM knowledge_nodes
-                WHERE properties->>'cluster_id' = ANY(:ids)
-                LIMIT 3
-            """), {"ids": [str(i) for i in selected_ids]}).fetchall()
+            # Add expanded facts to candidate list for Reranking
+            for ef in expanded_facts:
+                fact_text = f"{ef.subject} {ef.predicate} {ef.object}"
+                candidates_content.append(fact_text)
+                hit_map[str(ef.id)] = {
+                    "content": fact_text,
+                    "semantic_score": 0.5, # Base score for graph items
+                    "type": "fact",
+                    "is_graph_expansion": True
+                }
+
+        # 3. CROSS-ENCODER RERANKING
+        rerank_scores = rerank_pairs(payload.query, candidates_content)
+        
+        # Merge scores back
+        reranked_ids = []
+        full_keys = list(hit_map.keys())
+        for i, ref_id in enumerate(full_keys):
+            if i < len(rerank_scores):
+                hit_map[ref_id]["rerank_score"] = float(rerank_scores[i])
+                if rerank_scores[i] > 0.05: # Minimal filter
+                    reranked_ids.append(ref_id)
+
+        if not reranked_ids:
+             return {"query": payload.query, "context": response_context}
+
+        # 4. MULTI-STAGE SCORING
+        # Fetch full metadata for final scoring
+        facts = db.execute(text("""
+            SELECT 
+                f.id, f.subject, f.predicate, f.object, f.confidence, f.scope_context, 
+                f.last_validated, f.source_event_id,
+                COALESCE(c.importance, 0.5) as cluster_importance
+            FROM atomic_facts f
+            LEFT JOIN semantic_clusters c ON f.cluster_id = c.id
+            WHERE (f.source_event_id = ANY(:ids) OR f.id = ANY(:ids)) -- handle both event refs and fact refs
+            AND f.is_active = TRUE
+        """), {"ids": reranked_ids}).fetchall()
+
+        scored_facts = []
+        current_time = datetime.now(timezone.utc)
+
+        for f in facts:
+            # Recency
+            days_diff = 0
+            if f.last_validated:
+                lv = f.last_validated
+                if lv.tzinfo is None: lv = lv.replace(tzinfo=timezone.utc)
+                days_diff = (current_time - lv).days
+            recency_score = 1 / (1 + 0.05 * max(0, days_diff))
+
+            # Base Rerank Score
+            # Use source_event_id if available, otherwise fact ID (for graph expansions)
+            lookup_id = str(f.source_event_id) if str(f.source_event_id) in hit_map else str(f.id)
+            ref_score = hit_map.get(lookup_id, {}).get("rerank_score", 0.5)
             
-            for n in nodes:
-                response_context["consolidated_knowledge"].append({
-                    "label": n.label,
-                    "summary": n.description,
-                    "certainty": n.certainty
-                })
+            # THE FORMULA
+            final_score = (
+                (ref_score * 0.45) + # Increased Reranker weight
+                (f.confidence * 0.20) +
+                (f.cluster_importance * 0.20) +
+                (recency_score * 0.15)
+            )
+            
+            # Poly-Truth Boost
+            hint_scope = payload.context_hints.get('scope', 'general')
+            if f.scope_context == hint_scope:
+                final_score *= 1.3 
+
+            scored_facts.append({"data": f, "score": final_score})
+
+        scored_facts.sort(key=lambda x: x["score"], reverse=True)
+        top_facts = scored_facts[:10]
+
+        # 5. Build Response
+        for item in top_facts:
+            f = item["data"]
+            text_repr = f"{f.subject} {f.predicate} {f.object}"
+            if f.scope_context and f.scope_context != 'general':
+                text_repr += f" (Context: {f.scope_context})"
+            
+            response_context["facts"].append({
+                "text": text_repr,
+                "confidence": f.confidence,
+                "score": round(item["score"], 4),
+                "scope": f.scope_context
+            })
 
     except Exception as e:
-        print(f"Retrieval Pipeline Error: {e}")
-
+        print(f"High-Fidelity Retrieval Error: {e}")
+        
     return {
         "query": payload.query,
         "context": response_context

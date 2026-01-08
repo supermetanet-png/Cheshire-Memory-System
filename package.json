@@ -1,5 +1,5 @@
 {
-  "name": "cascata-cheshire-memory-system",
+  "name": "mad-hatter-cat-of-cheshire-memory-system",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -11,7 +11,9 @@
   "dependencies": {
     "react": "^19.2.3",
     "lucide-react": "^0.562.0",
-    "react-dom": "^19.2.3"
+    "react-dom": "^19.2.3",
+    "n8n-workflow": "^2.2.3",
+    "@langchain/classic": "^1.0.8"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

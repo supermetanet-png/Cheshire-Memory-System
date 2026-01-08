@@ -1,0 +1,107 @@
+import time
+import logging
+import sys
+import os
+from sqlalchemy import text
+
+# Add parent dir to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.database import SessionLocal
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("ConsolidationWorker")
+
+def detect_contradictions(db):
+    """
+    Looks for facts with same Subject+Predicate but different Objects.
+    CRITICAL: Respects Context Scope. 
+    If Scope is different (e.g., 'family' vs 'friends'), it is NOT a contradiction.
+    """
+    
+    # Find potential conflicts where scopes are either identical OR both are 'general'
+    query = text("""
+        SELECT f1.id, f1.subject, f1.predicate, f1.object, f1.confidence, f1.scope_context,
+               f2.id, f2.object, f2.confidence, f2.scope_context
+        FROM atomic_facts f1
+        JOIN atomic_facts f2 ON f1.subject = f2.subject AND f1.predicate = f2.predicate
+        WHERE f1.id < f2.id 
+          AND f1.object != f2.object
+          AND f1.confidence > 0.4 AND f2.confidence > 0.4
+          AND f1.is_active = TRUE AND f2.is_active = TRUE
+          -- Only conflict if scopes match or clash directly
+          AND (f1.scope_context = f2.scope_context OR f1.scope_context = 'general' OR f2.scope_context = 'general')
+    """)
+    
+    conflicts = db.execute(query).fetchall()
+    
+    for c in conflicts:
+        id1, sub, pred, obj1, conf1, scope1, id2, obj2, conf2, scope2 = c
+        
+        # If scopes are strictly different (and neither is general), skip.
+        # e.g. "Vasco" (match_day) vs "Brazil" (world_cup) -> OK.
+        if scope1 != 'general' and scope2 != 'general' and scope1 != scope2:
+            continue
+
+        # Check if already flagged
+        existing = db.execute(text("SELECT 1 FROM contradiction_flags WHERE fact_a_id = :id1 AND fact_b_id = :id2"), 
+            {"id1": id1, "id2": id2}).fetchone()
+            
+        if not existing:
+            # If one is much stronger, assume it supersedes the 'general' one or the old one
+            if conf1 > 0.85 and conf2 < 0.6:
+                logger.info(f"Resolving: {sub} {pred} {obj1} ({scope1}) supersedes {obj2} ({scope2})")
+                db.execute(text("UPDATE atomic_facts SET is_active = FALSE, contradiction_count = contradiction_count + 1 WHERE id = :id"), {"id": id2})
+            elif conf2 > 0.85 and conf1 < 0.6:
+                logger.info(f"Resolving: {sub} {pred} {obj2} ({scope2}) supersedes {obj1} ({scope1})")
+                db.execute(text("UPDATE atomic_facts SET is_active = FALSE, contradiction_count = contradiction_count + 1 WHERE id = :id"), {"id": id1})
+            else:
+                # Genuine ambiguity
+                logger.info(f"Flagging contradiction: {sub} {pred} {obj1} ({scope1}) vs {obj2} ({scope2})")
+                db.execute(text("INSERT INTO contradiction_flags (fact_a_id, fact_b_id, severity) VALUES (:id1, :id2, 'high')"), 
+                    {"id1": id1, "id2": id2})
+            
+            db.commit()
+
+def promote_clusters(db):
+    """
+    Promotes clusters to Knowledge Nodes if they meet importance criteria.
+    """
+    clusters = db.execute(text("""
+        SELECT id, title, summary, importance, certainty 
+        FROM semantic_clusters 
+        WHERE importance > 0.7 AND certainty > 0.7 
+        AND id NOT IN (SELECT CAST(properties->>'cluster_id' AS UUID) FROM knowledge_nodes WHERE properties->>'cluster_id' IS NOT NULL)
+    """)).fetchall()
+    
+    for cluster in clusters:
+        cid, title, summary, imp, cert = cluster
+        logger.info(f"Promoting Cluster to Node: {title}")
+        db.execute(text("""
+            INSERT INTO knowledge_nodes (node_type, label, description, certainty, importance, properties)
+            VALUES ('topic', :lbl, :desc, :cert, :imp, :props)
+        """), {
+            "lbl": title,
+            "desc": summary,
+            "cert": cert,
+            "imp": imp,
+            "props": json.dumps({"cluster_id": str(cid)})
+        })
+        db.commit()
+
+def run_consolidation():
+    db = SessionLocal()
+    try:
+        detect_contradictions(db)
+        promote_clusters(db)
+    except Exception as e:
+        logger.error(f"Consolidation Error: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    logger.info("Consolidation Worker Started")
+    while True:
+        run_consolidation()
+        time.sleep(60)

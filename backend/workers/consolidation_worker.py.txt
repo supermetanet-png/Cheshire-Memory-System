@@ -3,6 +3,7 @@ import logging
 import sys
 import os
 from sqlalchemy import text
+from tenacity import retry, wait_fixed, stop_after_attempt, before_sleep_log
 
 # Add parent dir to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -48,15 +49,28 @@ def detect_contradictions(db):
             {"id1": id1, "id2": id2}).fetchone()
             
         if not existing:
-            # If one is much stronger, assume it supersedes the 'general' one or the old one
-            if conf1 > 0.85 and conf2 < 0.6:
-                logger.info(f"Resolving: {sub} {pred} {obj1} ({scope1}) supersedes {obj2} ({scope2})")
-                db.execute(text("UPDATE atomic_facts SET is_active = FALSE, contradiction_count = contradiction_count + 1 WHERE id = :id"), {"id": id2})
-            elif conf2 > 0.85 and conf1 < 0.6:
-                logger.info(f"Resolving: {sub} {pred} {obj2} ({scope2}) supersedes {obj1} ({scope1})")
-                db.execute(text("UPDATE atomic_facts SET is_active = FALSE, contradiction_count = contradiction_count + 1 WHERE id = :id"), {"id": id1})
+            # MATHEMATICAL RESOLUTION
+            # Calculate Delta Confidence
+            delta_conf = abs(conf1 - conf2)
+            
+            # Case 1: Overwhelming Superiority (Delta > 0.4)
+            # The stronger fact kills the weaker one automatically
+            if delta_conf > 0.4:
+                winner_id = id1 if conf1 > conf2 else id2
+                loser_id = id2 if conf1 > conf2 else id1
+                loser_obj = obj2 if conf1 > conf2 else obj1
+                
+                logger.info(f"Auto-Resolving: Fact {winner_id} supersedes {loser_id} (Delta: {delta_conf:.2f})")
+                
+                # Soft delete loser
+                db.execute(text("UPDATE atomic_facts SET is_active = FALSE, contradiction_count = contradiction_count + 1 WHERE id = :id"), {"id": loser_id})
+                
+                # Boost winner slightly
+                db.execute(text("UPDATE atomic_facts SET confidence = LEAST(confidence + 0.05, 1.0) WHERE id = :id"), {"id": winner_id})
+
+            # Case 2: Ambiguity (Delta < 0.4)
+            # Flag for human or later resolution
             else:
-                # Genuine ambiguity
                 logger.info(f"Flagging contradiction: {sub} {pred} {obj1} ({scope1}) vs {obj2} ({scope2})")
                 db.execute(text("INSERT INTO contradiction_flags (fact_a_id, fact_b_id, severity) VALUES (:id1, :id2, 'high')"), 
                     {"id1": id1, "id2": id2})
@@ -89,7 +103,12 @@ def promote_clusters(db):
         })
         db.commit()
 
+@retry(wait=wait_fixed(60), stop=stop_after_attempt(5), before_sleep=before_sleep_log(logger, logging.WARNING))
 def run_consolidation():
+    """
+    Main Loop with Circuit Breaker (Retry Logic).
+    If DB fails, it waits 60s and retries up to 5 times before crashing container (which Docker restarts).
+    """
     db = SessionLocal()
     try:
         detect_contradictions(db)
@@ -97,11 +116,18 @@ def run_consolidation():
     except Exception as e:
         logger.error(f"Consolidation Error: {e}")
         db.rollback()
+        raise e # Trigger Tenacity
     finally:
         db.close()
 
 if __name__ == "__main__":
-    logger.info("Consolidation Worker Started")
+    logger.info("Consolidation Worker Started (High Fidelity Mode)")
     while True:
-        run_consolidation()
+        try:
+            run_consolidation()
+        except Exception as e:
+            logger.critical(f"Critical Failure in Worker Loop: {e}")
+            # Docker will restart the container
+            sys.exit(1)
+            
         time.sleep(60)

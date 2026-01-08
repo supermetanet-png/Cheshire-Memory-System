@@ -1,0 +1,104 @@
+================================================================================
+BLUEPRINT DE ARQUITETURA V3 - CASCATA CHESHIRE MEMORY SYSTEM (HOLY GRAIL EDITION)
+================================================================================
+
+META ABSOLUTA: Qualidade Enterprise ("Uau, ela me entende") com Custo de Banana.
+CONCEITO CHAVE: SEPARAÇÃO COGNITIVA
+- **Sistema Deliberativo (Esta API):** Pensa, lembra, associa, pondera e sugere. (O "Subconsciente" rico).
+- **Sistema Executivo (n8n/Agente):** Recebe o contexto, decide e executa a ação/fala. (O "Lobo Frontal").
+
+--------------------------------------------------------------------------------
+1. FLUXO DE ENTRADA: O OBSERVADOR SILENCIOSO (INGESTÃO)
+--------------------------------------------------------------------------------
+O sistema ouve tudo, processa o bruto e refina a informação.
+
+[MUNDO EXTERNO] 
+(WhatsApp, Instagram, Web)
+      │
+      ▼
+[PRÉ-PROCESSAMENTO DE MÍDIA] (Externo/n8n)
+- Transcrição de Áudio/Vídeo (Whisper)
+- Análise de Imagem (Vision)
+- Extração de PDF
+      │
+      ▼
+[NORMALIZADOR] (Padroniza o Caos em JSON Canônico)
+      │
+      ▼
+[CASCATA MEMORY SYSTEM (API)]
+      │
+      ▼
+[GATEKEEPER & ROUTER] (O Porteiro Econômico)
+- É lixo/saudação simples ("Oi", "Ok")? -> **Fast Lane** (Ignora ou Cache Simples).
+- É conteúdo rico/pergunta complexa? -> **Deep Lane**.
+
+--------------------------------------------------------------------------------
+2. O NÚCLEO DELIBERATIVO (DEEP LANE / GRAPH-FIRST)
+--------------------------------------------------------------------------------
+Aqui a memória "pensa" antes de devolver o contexto.
+
+1. **Busca Vetorial (Recall):** Top 30 candidatos semânticos.
+2. **Graph Expansion (O Pulo do Gato):** 
+   - Extrai entidades dos vetores (ex: "Pizza").
+   - Navega 1 hop no grafo: "Pizza" -> "Comida Barata".
+   - Traz esses novos fatos para a mesa.
+3. **Cross-Encoder Reranking:** Reordena tudo com precisão máxima.
+4. **Scoring Matemático:** Aplica pesos (Recência, Importância, Certeza).
+
+--------------------------------------------------------------------------------
+3. O HANDOFF (A ENTREGA PARA O EXECUTIVO)
+--------------------------------------------------------------------------------
+A API da Memória devolve um JSON enriquecido para o orquestrador (n8n).
+Ela NÃO responde ao usuário final. Ela mune o agente com a "intuição".
+
+**Exemplo de Resposta Interna (Output da Memória):**
+```json
+"context": {
+    "memory_system": "O usuário já mencionou preferência por pizza de calabresa. OBSERVAÇÃO CRÍTICA: Hoje é dia 30, e o usuário indicou restrição financeira até o dia 07 (salário). O refrigerante favorito é Coca-Cola, mas Guarana é aceitável. Contexto histórico: Ele voltou da Europa há um ano, talvez sinta nostalgia de sabores tradicionais."
+}
+```
+
+--------------------------------------------------------------------------------
+4. O SISTEMA EXECUTIVO (AÇÃO NO N8N)
+--------------------------------------------------------------------------------
+O n8n recebe o pacote completo e toma a decisão final.
+
+**Payload Final no n8n (Merge da Mensagem Atual + Memória):**
+```json
+{
+  "platform": "whatsapp",
+  "event_type": "message",
+  "actor_id": "551199999999",
+  "content": {
+    "text_request": "Qual pizza você me recomenda?",
+    "media_analysis": {
+      "type": "video",
+      "description": "O vídeo mostra um cardápio com 7 pizzas em oferta (R$ 32,90), focando na de Frango com Catupiry e borda recheada."
+    }
+  },
+  "injected_memory": {
+    "summary": "Preferência: Calabresa. Restrição: Dinheiro curto (fim de mês). Histórico: Europa/Tradicional.",
+    "suggestion": "Sugerir a oferta do vídeo se for compatível, ou a calabresa se o preço couber."
+  }
+}
+```
+
+**A Decisão do Agente (LLM Final):**
+O Agente (GPT-4/Claude no n8n) lê isso e pensa:
+*"O usuário quer recomendação. A memória diz que ele gosta de Calabresa e está sem grana. O vídeo mostra uma oferta de R$ 32,90. Vou recomendar a oferta do vídeo pois resolve o problema financeiro, ou sugerir a Calabresa se estiver no mesmo preço."*
+
+**Ação Final:** O Agente envia a mensagem de texto ou busca uma API de pizzaria.
+
+--------------------------------------------------------------------------------
+5. CICLO DE APRENDIZADO (FEEDBACK LOOP)
+--------------------------------------------------------------------------------
+Após a ação do Executivo, o resultado (o que o usuário respondeu depois) volta para o passo 1 (Ingestão), criando um ciclo virtuoso.
+
+- Se o usuário disser: "Não, odeio Frango".
+- A Memória grava: "Contradição detectada. Usuário não gosta de Frango com Catupiry (Escopo: Culinária)".
+- Próxima vez, a memória avisará: "NÃO SUGIRA FRANGO".
+
+--------------------------------------------------------------------------------
+CONCLUSÃO ARQUITETURAL
+--------------------------------------------------------------------------------
+Esta separação garante que a Memória (Cascata) seja o "Fiel Escudeiro Eterno" que conhece o usuário profundamente, enquanto o Agente (n8n) pode ser trocado, atualizado ou especializado sem perder a essência de quem o usuário é.

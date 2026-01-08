@@ -1,5 +1,6 @@
 import os
 from pydantic_settings import BaseSettings
+from typing import Optional
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Cascata Memory System"
@@ -14,9 +15,13 @@ class Settings(BaseSettings):
     # Redis
     REDIS_URL: str
     
-    # AI
+    # AI - CORE (Embeddings - MUST BE OPENAI)
     OPENAI_API_KEY: str
 
+    # AI - OPTIONAL (Extraction/SLM Cost Saving)
+    # If not provided, falls back to OpenAI
+    GROQ_API_KEY: Optional[str] = None
+    
     # Security
     SECRET_KEY: str
     ALGORITHM: str = "HS256"

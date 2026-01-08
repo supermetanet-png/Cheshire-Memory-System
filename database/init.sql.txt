@@ -15,6 +15,25 @@ INSERT INTO auth_users (username, email, password_hash)
 SELECT 'admin', 'admin@cascata.ai', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxwKc.6IymCs7KKS8s5iZ0Y5b/Y.i'
 WHERE NOT EXISTS (SELECT 1 FROM auth_users WHERE username = 'admin');
 
+-- 0.1 SYSTEM SETTINGS (AI Providers Configuration)
+CREATE TABLE IF NOT EXISTS system_settings (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Default Settings
+INSERT INTO system_settings (key, value) VALUES 
+('ai_config', '{
+    "embedding_provider": "openai", 
+    "embedding_model": "text-embedding-3-small",
+    "extraction_provider": "openai", 
+    "extraction_model": "gpt-3.5-turbo-0125",
+    "chat_provider": "openai",
+    "chat_model": "gpt-4-turbo"
+}')
+ON CONFLICT DO NOTHING;
+
 -- 1. RAW EVENTS (Ingestion Layer)
 CREATE TABLE IF NOT EXISTS raw_events (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -24,7 +43,7 @@ CREATE TABLE IF NOT EXISTS raw_events (
     conversation_thread TEXT,
     content_hash TEXT UNIQUE,
     payload JSONB NOT NULL,
-    processing_stage TEXT DEFAULT 'pending', -- pending, embedded, clustered, consolidated, completed
+    processing_stage TEXT DEFAULT 'pending', -- pending, embedded, clustered, consolidated, completed, skipped
     created_at TIMESTAMPTZ DEFAULT NOW(),
     processed_at TIMESTAMPTZ
 );
@@ -50,13 +69,13 @@ CREATE TABLE IF NOT EXISTS semantic_clusters (
     access_count INT DEFAULT 0
 );
 
--- 3. ATOMIC FACTS (Granular Memory - Agora com Contexto/Escopo)
+-- 3. ATOMIC FACTS (Granular Memory - Poly-Truth Enabled)
 CREATE TABLE IF NOT EXISTS atomic_facts (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     subject TEXT NOT NULL,
     predicate TEXT NOT NULL,
     object TEXT NOT NULL,
-    scope_context TEXT DEFAULT 'general', -- ONDE isso é verdade (ex: "família", "futebol", "trabalho")
+    scope_context TEXT DEFAULT 'general', -- A CHAVE DA POLY-TRUTH
     fact_type TEXT,
     confidence FLOAT DEFAULT 0.5,
     validation_count INT DEFAULT 0,
@@ -76,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_facts_scope ON atomic_facts(scope_context);
 -- 4. KNOWLEDGE GRAPH NODES (Consolidated Memory)
 CREATE TABLE IF NOT EXISTS knowledge_nodes (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  node_type TEXT, -- entity, topic, preference
+  node_type TEXT, 
   label TEXT NOT NULL,
   description TEXT,
   properties JSONB DEFAULT '{}',
@@ -101,8 +120,8 @@ CREATE TABLE IF NOT EXISTS knowledge_edges (
 -- 6. VALIDATION SIGNALS (The Learning Loop)
 CREATE TABLE IF NOT EXISTS validation_signals (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  signal_type TEXT NOT NULL, -- confirmation, correction, contradiction
-  target_type TEXT NOT NULL, -- fact, cluster
+  signal_type TEXT NOT NULL, 
+  target_type TEXT NOT NULL, 
   target_id UUID NOT NULL,
   weight FLOAT DEFAULT 1.0,
   source TEXT NOT NULL,

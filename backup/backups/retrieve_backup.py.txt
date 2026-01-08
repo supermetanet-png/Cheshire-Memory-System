@@ -1,0 +1,108 @@
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from typing import List, Optional, Literal, Dict, Any
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+import numpy as np
+import json
+
+from core.database import get_db
+from core.vector_store import qdrant_client
+from utils.ml_engine import generate_embedding, generate_fingerprint, rerank_pairs
+
+router = APIRouter()
+
+class RetrievalRequest(BaseModel):
+    actor_id: str
+    query: str
+    max_tokens: Optional[int] = 2000
+    prioritize: Literal['facts', 'summaries', 'both'] = 'both'
+    context_hints: Optional[Dict[str, Any]] = {} 
+
+@router.post("/retrieve")
+async def retrieve_context(
+    payload: RetrievalRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    High-Fidelity Retrieval Pipeline
+    Returns: Facts matched by semantic relevance, enriched with Context Scope.
+    """
+    
+    query_vec = generate_embedding(payload.query)
+    
+    response_context = {"facts": [], "summaries": [], "consolidated_knowledge": []}
+
+    try:
+        # Search Semantic Vectors
+        hits_semantic = qdrant_client.search(
+            collection_name="semantic_vectors",
+            query_vector=query_vec,
+            limit=20,
+            score_threshold=0.65
+        )
+        
+        candidates_content = []
+        hit_map = {}
+        
+        for hit in hits_semantic:
+            content = hit.payload.get('content', '')
+            ref_id = hit.payload.get('ref_id')
+            candidates_content.append(content)
+            hit_map[content] = {"id": ref_id, "type": hit.payload.get('ref_type')}
+            
+        # Reranking
+        scores = rerank_pairs(payload.query, candidates_content)
+        top_indices = np.argsort(scores)[::-1][:8]
+        
+        selected_ids = []
+        for idx in top_indices:
+            if scores[idx] > 0.1: 
+                content = candidates_content[idx]
+                selected_ids.append(hit_map[content]["id"])
+
+        if selected_ids:
+            # Fetch Facts with SCOPE
+            facts = db.execute(text("""
+                SELECT subject, predicate, object, confidence, fact_type, scope_context
+                FROM atomic_facts 
+                WHERE (source_event_id = ANY(:ids) OR cluster_id = ANY(:ids))
+                AND is_active = TRUE
+                ORDER BY confidence DESC
+            """), {"ids": selected_ids}).fetchall()
+            
+            for f in facts:
+                # We present the scope clearly so the LLM can decide "It depends..."
+                text_repr = f"{f.subject} {f.predicate} {f.object}"
+                if f.scope_context and f.scope_context != 'general':
+                    text_repr += f" (Context: {f.scope_context})"
+                
+                response_context["facts"].append({
+                    "text": text_repr,
+                    "confidence": f.confidence,
+                    "type": f.fact_type,
+                    "scope": f.scope_context
+                })
+                
+            # Fetch Nodes
+            nodes = db.execute(text("""
+                SELECT label, description, properties, certainty
+                FROM knowledge_nodes
+                WHERE properties->>'cluster_id' = ANY(:ids)
+                LIMIT 3
+            """), {"ids": [str(i) for i in selected_ids]}).fetchall()
+            
+            for n in nodes:
+                response_context["consolidated_knowledge"].append({
+                    "label": n.label,
+                    "summary": n.description,
+                    "certainty": n.certainty
+                })
+
+    except Exception as e:
+        print(f"Retrieval Pipeline Error: {e}")
+
+    return {
+        "query": payload.query,
+        "context": response_context
+    }

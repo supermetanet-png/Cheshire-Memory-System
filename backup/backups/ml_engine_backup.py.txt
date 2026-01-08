@@ -1,0 +1,171 @@
+import os
+import pickle
+import numpy as np
+import openai
+import json
+import re
+from sentence_transformers import CrossEncoder
+import logging
+from core.config import settings
+
+logger = logging.getLogger("MLEngine")
+
+# Global Cache for Models
+_pca_model = None
+_reranker_model = None
+
+# --- COST OPTIMIZATION: SEMANTIC GATEKEEPER ---
+class SemanticGatekeeper:
+    """
+    Filters out trivial messages to save processing costs.
+    """
+    TRIVIAL_PATTERNS = [
+        r"^(oi|olá|ola|hey|hi|hello|bom dia|boa tarde|boa noite)\W*$",
+        r"^(ok|tá|ta|beleza|blz|entendi|certo|obrigado|valeu|thanks)\W*$",
+        r"^(sim|não|yes|no)\W*$",
+        r"^\?+$"
+    ]
+
+    @staticmethod
+    def is_trivial(text: str) -> bool:
+        """Returns True if message should NOT be memorized."""
+        if not text or len(text.strip()) < 2:
+            return True
+            
+        clean_text = text.strip().lower()
+        
+        # 1. Regex Filter (Fastest)
+        for pattern in SemanticGatekeeper.TRIVIAL_PATTERNS:
+            if re.match(pattern, clean_text):
+                return True
+        
+        # 2. Heuristic: Very short messages usually carry no facts
+        # Unless they are specific answers, but context handles that via buffer, not LTM.
+        if len(clean_text) < 5:
+            return True
+
+        return False
+
+# --- CORE ML FUNCTIONS ---
+
+def get_reranker():
+    global _reranker_model
+    if _reranker_model is None:
+        try:
+            _reranker_model = CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')
+            logger.info("Reranker model loaded.")
+        except Exception as e:
+            logger.error(f"Failed to load Reranker: {e}")
+    return _reranker_model
+
+def get_pca_model():
+    global _pca_model
+    if _pca_model is None:
+        try:
+            model_path = "/app/models/pca_768_to_64.pkl"
+            if os.path.exists(model_path):
+                with open(model_path, 'rb') as f:
+                    _pca_model = pickle.load(f)
+                logger.info("PCA Model loaded from disk.")
+            else:
+                logger.warning("PCA Model not found. Using slice fallback.")
+        except Exception as e:
+            logger.error(f"Error loading PCA: {e}")
+    return _pca_model
+
+def generate_embedding(text_content):
+    """
+    Generates 768D embedding via OpenAI.
+    CRITICAL: This remains OpenAI for High Fidelity as requested.
+    """
+    api_key = settings.OPENAI_API_KEY
+    if not api_key or "sk-" not in api_key:
+        return np.random.rand(768).tolist()
+    
+    try:
+        client = openai.OpenAI(api_key=api_key)
+        resp = client.embeddings.create(input=text_content, model="text-embedding-3-small")
+        return resp.data[0].embedding
+    except Exception as e:
+        logger.error(f"OpenAI Embedding Error: {e}")
+        return [0.0] * 768
+
+def generate_fingerprint(full_embedding):
+    """Compresses 768D -> 64D using PCA if available."""
+    pca = get_pca_model()
+    if pca:
+        return pca.transform([full_embedding])[0].tolist()
+    else:
+        return full_embedding[:64]
+
+def rerank_pairs(query, candidates):
+    model = get_reranker()
+    if not model:
+        return [0.5] * len(candidates)
+    pairs = [(query, c) for c in candidates]
+    return model.predict(pairs)
+
+# --- COST OPTIMIZATION: SLM EXTRACTION ---
+
+def extract_facts_slm(content: str):
+    """
+    Uses SLM (Small Language Model) like Llama-3 via Groq for extraction.
+    Falls back to OpenAI if Groq is not configured.
+    Ensures POLY-TRUTH (Context Scope) extraction.
+    """
+    
+    # 1. Determine Provider
+    client = None
+    model = "gpt-3.5-turbo-0125"
+    
+    if settings.GROQ_API_KEY:
+        try:
+            client = openai.OpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=settings.GROQ_API_KEY
+            )
+            model = "llama3-8b-8192" # Ultra fast, cheap, high quality logic
+        except Exception:
+            client = None
+
+    if not client:
+        # Fallback to OpenAI
+        client = openai.OpenAI(api_key=settings.OPENAI_API_KEY)
+
+    # 2. System Prompt (Optimized for SLM/Llama3)
+    system_prompt = """
+    You are a Fact Extraction Engine.
+    
+    TASK: Extract atomic facts from the user's text.
+    CRITICAL: Identify the SOCIAL CONTEXT (Scope) where the fact is true.
+    
+    POLY-TRUTH RULES:
+    1. Scope is WHERE/WHEN/WITH WHOM the fact applies.
+    2. Default scope is 'general'.
+    3. Examples:
+       - "I love meat" -> subject:user, predicate:loves, object:meat, scope:general
+       - "I'm vegan with friends" -> subject:user, predicate:is, object:vegan, scope:social_friends
+       - "In Rocket League I play defense" -> subject:user, predicate:plays, object:defense, scope:game_rocket_league
+    
+    OUTPUT JSON FORMAT ONLY:
+    {
+      "facts": [
+        { "subject": "string", "predicate": "string", "object": "string", "type": "string", "scope": "string", "confidence": float }
+      ]
+    }
+    """
+
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content}
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.1 # Low temp for precision
+        )
+        return json.loads(resp.choices[0].message.content).get("facts", [])
+    except Exception as e:
+        logger.error(f"SLM Extraction Error ({model}): {e}")
+        return []

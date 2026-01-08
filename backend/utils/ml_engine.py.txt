@@ -2,8 +2,12 @@ import os
 import pickle
 import numpy as np
 import openai
+import json
+import re
 from sentence_transformers import CrossEncoder
 import logging
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from core.config import settings
 
 logger = logging.getLogger("MLEngine")
 
@@ -11,15 +15,88 @@ logger = logging.getLogger("MLEngine")
 _pca_model = None
 _reranker_model = None
 
+# --- COST OPTIMIZATION: SEMANTIC GATEKEEPER & ROUTER ---
+class SemanticGatekeeper:
+    """
+    Filters out trivial messages to save processing costs.
+    """
+    TRIVIAL_PATTERNS = [
+        r"^(oi|olá|ola|hey|hi|hello|bom dia|boa tarde|boa noite)\W*$",
+        r"^(ok|tá|ta|beleza|blz|entendi|certo|obrigado|valeu|thanks)\W*$",
+        r"^(sim|não|yes|no)\W*$",
+        r"^\?+$"
+    ]
+
+    @staticmethod
+    def is_trivial(text: str) -> bool:
+        """Returns True if message should NOT be memorized."""
+        if not text or len(text.strip()) < 2:
+            return True
+            
+        clean_text = text.strip().lower()
+        for pattern in SemanticGatekeeper.TRIVIAL_PATTERNS:
+            if re.match(pattern, clean_text):
+                return True
+        if len(clean_text) < 4:
+            return True
+        return False
+
+class IntentionClassifier:
+    """
+    The Router for the Adaptive Pipeline.
+    Decides between FAST LANE (Vector only) and DEEP LANE (Graph + Rerank).
+    """
+    
+    # Patterns that suggest simple factual retrieval or greetings
+    FAST_LANE_PATTERNS = [
+        r"^(quem|qual|onde|quando) (é|fica|foi|são)", # Direct questions
+        r"^o que (é|significa)",
+        r"meu (nome|endereço|telefone|email)",
+        r"^(oi|olá|bom dia)$"
+    ]
+    
+    # Patterns that suggest complexity/reasoning
+    DEEP_LANE_PATTERNS = [
+        r"recomende|sugira|dica", # Recommendations
+        r"por que|como fazer", # Reasoning
+        r"melhor opção|comparar", # Analysis
+        r"lembra quando|resumo" # Complex memory
+    ]
+
+    @staticmethod
+    def classify(query: str) -> str:
+        """Returns 'fast' or 'deep'."""
+        q = query.lower().strip()
+        
+        # 1. Check Deep Triggers first
+        for p in IntentionClassifier.DEEP_LANE_PATTERNS:
+            if re.search(p, q):
+                return 'deep'
+                
+        # 2. Check Fast Triggers
+        for p in IntentionClassifier.FAST_LANE_PATTERNS:
+            if re.search(p, q):
+                return 'fast'
+        
+        # 3. Default based on length (Long queries usually need deep retrieval)
+        if len(q.split()) > 8:
+            return 'deep'
+            
+        return 'fast'
+
+# --- CORE ML FUNCTIONS ---
+
 def get_reranker():
     global _reranker_model
     if _reranker_model is None:
         try:
-            # Load Cross-Encoder (The Judge)
+            # Using a lightweight but effective cross-encoder for high fidelity reranking
+            logger.info("Loading Reranker Model (cross-encoder/ms-marco-MiniLM-L-6-v2)...")
             _reranker_model = CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')
-            logger.info("Reranker model loaded.")
+            logger.info("Reranker model loaded successfully.")
         except Exception as e:
             logger.error(f"Failed to load Reranker: {e}")
+            # Fallback is handled in rerank_pairs
     return _reranker_model
 
 def get_pca_model():
@@ -32,16 +109,19 @@ def get_pca_model():
                     _pca_model = pickle.load(f)
                 logger.info("PCA Model loaded from disk.")
             else:
-                logger.warning("PCA Model not found. Using slice fallback.")
+                pass
         except Exception as e:
             logger.error(f"Error loading PCA: {e}")
     return _pca_model
 
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
 def generate_embedding(text_content):
-    """Generates 768D embedding via OpenAI"""
-    api_key = os.getenv("OPENAI_API_KEY")
+    """
+    Generates 768D embedding via OpenAI with RETRY LOGIC.
+    """
+    api_key = settings.OPENAI_API_KEY
     if not api_key or "sk-" not in api_key:
-        # Fallback for dev without keys
+        logger.warning("No valid OpenAI Key found. Returning random vector.")
         return np.random.rand(768).tolist()
     
     try:
@@ -50,27 +130,90 @@ def generate_embedding(text_content):
         return resp.data[0].embedding
     except Exception as e:
         logger.error(f"OpenAI Embedding Error: {e}")
-        return [0.0] * 768
+        raise e
 
 def generate_fingerprint(full_embedding):
-    """
-    Compresses 768D -> 64D using PCA if available, else slices.
-    """
+    """Compresses 768D -> 64D using PCA if available."""
     pca = get_pca_model()
     if pca:
-        # Transform returns (1, 64), we need list
         return pca.transform([full_embedding])[0].tolist()
     else:
-        # Fallback: Slice first 64 dimensions (Not ideal, but functional for start)
         return full_embedding[:64]
 
 def rerank_pairs(query, candidates):
     """
-    Returns scores for (query, candidate_text) pairs.
+    Uses Cross-Encoder to score query-document pairs.
     """
     model = get_reranker()
-    if not model:
-        return [0.5] * len(candidates) # Dummy scores
+    if not model or not candidates:
+        return [0.5] * len(candidates)
     
     pairs = [(query, c) for c in candidates]
-    return model.predict(pairs)
+    scores = model.predict(pairs)
+    normalized_scores = 1 / (1 + np.exp(-scores)) # Sigmoid
+    return normalized_scores
+
+# --- COST OPTIMIZATION: SLM EXTRACTION ---
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+def extract_facts_slm(content: str):
+    """
+    Uses SLM (Small Language Model) like Llama-3 via Groq for extraction.
+    Falls back to OpenAI if Groq is not configured.
+    Ensures POLY-TRUTH (Context Scope) extraction.
+    """
+    
+    # 1. Determine Provider
+    client = None
+    model = "gpt-3.5-turbo-0125"
+    
+    if settings.GROQ_API_KEY:
+        try:
+            client = openai.OpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=settings.GROQ_API_KEY
+            )
+            model = "llama3-8b-8192" 
+        except Exception:
+            client = None
+
+    if not client:
+        client = openai.OpenAI(api_key=settings.OPENAI_API_KEY)
+
+    # 2. System Prompt (Optimized for SLM/Llama3)
+    system_prompt = """
+    You are a Fact Extraction Engine.
+    
+    TASK: Extract atomic facts from the user's text.
+    CRITICAL: Identify the SOCIAL CONTEXT (Scope) where the fact is true.
+    
+    POLY-TRUTH RULES:
+    1. Scope is WHERE/WHEN/WITH WHOM the fact applies.
+    2. Default scope is 'general'.
+    3. Examples:
+       - "I love meat" -> subject:user, predicate:loves, object:meat, scope:general
+       - "I'm vegan with friends" -> subject:user, predicate:is, object:vegan, scope:social_friends
+       - "In Rocket League I play defense" -> subject:user, predicate:plays, object:defense, scope:game_rocket_league
+    
+    OUTPUT JSON FORMAT ONLY:
+    {
+      "facts": [
+        { "subject": "string", "predicate": "string", "object": "string", "type": "string", "scope": "string", "confidence": float }
+      ]
+    }
+    """
+
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content}
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.1 
+        )
+        return json.loads(resp.choices[0].message.content).get("facts", [])
+    except Exception as e:
+        logger.error(f"SLM Extraction Error ({model}): {e}")
+        raise e
