@@ -1,0 +1,5 @@
+{
+  "name": "Cascata Cheshire Memory System",
+  "description": "High-fidelity continuous memory system control panel. Visualizes vector ingestion, memory retrieval, and system health metrics for a multi-channel AI conversational agent.",
+  "requestFramePermissions": []
+}

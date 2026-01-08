@@ -1,0 +1,117 @@
+version: '3.8'
+
+services:
+  # --- Layer 1: Infrastructure ---
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: always
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: 6334
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+
+  # --- Layer 2: Application ---
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cascata_api
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./backend:/app
+      - ./database:/database_scripts
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - QDRANT_URL=http://qdrant:6333
+      - REDIS_URL=redis://redis:6379
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - SYSTEM_ACCESS_CODE=${SYSTEM_ACCESS_CODE}
+      - SECRET_KEY=${SECRET_KEY}
+    depends_on:
+      qdrant:
+        condition: service_started
+      redis:
+        condition: service_started
+
+  # Worker 1: Ingestion (Embeddings, Facts, Fast Clustering)
+  worker_ingest:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cascata_worker_ingest
+    command: python workers/ingestion_worker.py
+    volumes:
+      - ./backend:/app
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - QDRANT_URL=http://qdrant:6333
+      - REDIS_URL=redis://redis:6379
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    depends_on:
+      api:
+        condition: service_started
+
+  # Worker 2: Consolidation (Graph, Contradictions, Maintenance)
+  worker_consolidate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cascata_worker_consolidate
+    command: python workers/consolidation_worker.py
+    volumes:
+      - ./backend:/app
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - QDRANT_URL=http://qdrant:6333
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      api:
+        condition: service_started
+
+  # Worker 3: Signals (Feedback Loop)
+  worker_signals:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cascata_worker_signals
+    command: python workers/signal_worker.py
+    volumes:
+      - ./backend:/app
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+    depends_on:
+      api:
+        condition: service_started
+
+  # Worker 4: Maintenance (Temporal Decay)
+  worker_maintenance:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cascata_worker_maintenance
+    command: python workers/maintenance_worker.py
+    volumes:
+      - ./backend:/app
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  qdrant_data:
+  redis_data:

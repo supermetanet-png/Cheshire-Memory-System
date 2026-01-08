@@ -1,0 +1,73 @@
+import time
+import logging
+import sys
+import os
+from sqlalchemy import text
+
+# Add parent dir to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.database import SessionLocal
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("MaintenanceWorker")
+
+def run_temporal_decay():
+    """
+    Applies exponential decay to relevance, BUT protects high-certainty facts.
+    This ensures "Mom's address" (high certainty) stays, while "I'm hungry" (low importance) fades.
+    """
+    db = SessionLocal()
+    try:
+        logger.info("Running Temporal Decay...")
+
+        # 1. Decay Semantic Clusters (Contextual Drift)
+        # Reduce importance of old clusters that haven't been accessed
+        # But if certainty > 0.8, decay is 4x slower (Long-term memory protection)
+        db.execute(text("""
+            UPDATE semantic_clusters
+            SET recency_weight = recency_weight * 0.98,
+                importance = CASE 
+                    WHEN certainty > 0.8 THEN importance * 0.999 
+                    ELSE importance * 0.99 
+                END
+            WHERE last_accessed < NOW() - INTERVAL '24 hours'
+            AND importance > 0.1
+        """))
+
+        # 2. Decay Unvalidated Atomic Facts
+        # Only decay facts that haven't been validated multiple times.
+        # Validated facts (validation_count >= 2) are resistant to decay.
+        db.execute(text("""
+            UPDATE atomic_facts
+            SET confidence = confidence * 0.99
+            WHERE last_validated < NOW() - INTERVAL '7 days'
+            AND validation_count < 2
+            AND confidence > 0.2
+            AND is_active = TRUE
+        """))
+
+        # 3. Archive/Cleanup
+        # Soft delete very weak, old, unaccessed clusters
+        db.execute(text("""
+            DELETE FROM semantic_clusters
+            WHERE importance < 0.05 
+            AND certainty < 0.3
+            AND last_accessed < NOW() - INTERVAL '90 days'
+        """))
+
+        db.commit()
+        logger.info("Temporal Decay Complete.")
+
+    except Exception as e:
+        logger.error(f"Maintenance Error: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    logger.info("Maintenance Worker Started (The Janitor)")
+    # In production, run daily. For demo/dev, running every hour.
+    while True:
+        run_temporal_decay()
+        time.sleep(3600) 

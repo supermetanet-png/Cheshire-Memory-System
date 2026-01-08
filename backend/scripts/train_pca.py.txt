@@ -1,0 +1,54 @@
+import sys
+import os
+import pickle
+import numpy as np
+from sqlalchemy import text
+from sklearn.decomposition import PCA
+
+# Add parent dir to path to import utils
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.database import SessionLocal
+from utils.ml_engine import generate_embedding
+
+def train_pca():
+    print("Starting PCA Training...")
+    db = SessionLocal()
+    
+    # 1. Fetch diverse sample of texts (aim for 1000+)
+    # In a real scenario, fetch from raw_events
+    results = db.execute(text("SELECT payload FROM raw_events LIMIT 2000")).fetchall()
+    
+    texts = []
+    for r in results:
+        payload = r[0]
+        if 'content' in payload and 'text' in payload['content']:
+            texts.append(payload['content']['text'])
+    
+    if len(texts) < 50:
+        print("Not enough data to train PCA properly. Need at least 50 events.")
+        return
+
+    print(f"Generating embeddings for {len(texts)} samples...")
+    embeddings = []
+    for t in texts:
+        embeddings.append(generate_embedding(t))
+    
+    X = np.array(embeddings)
+    
+    # 2. Train PCA
+    print("Fitting PCA (768 -> 64)...")
+    pca = PCA(n_components=64)
+    pca.fit(X)
+    
+    print(f"Explained Variance: {sum(pca.explained_variance_ratio_):.4f}")
+    
+    # 3. Save
+    os.makedirs("/app/models", exist_ok=True)
+    with open("/app/models/pca_768_to_64.pkl", "wb") as f:
+        pickle.dump(pca, f)
+    
+    print("PCA Model saved to /app/models/pca_768_to_64.pkl")
+
+if __name__ == "__main__":
+    train_pca()

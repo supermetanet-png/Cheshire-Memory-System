@@ -1,0 +1,43 @@
+
+📌 REGRAS ESTRUTURAIS E DE NOMENCLATURA (PROTOCOLO DE SEGURANÇA DE ARQUIVOS)
+
+Para garantir a integridade do código em ambientes de desenvolvimento web (como AI Studio, CodeSandbox, ou similares) e evitar erros de parseamento ou bloqueios de segurança da plataforma, você DEVE seguir estritamente as regras abaixo.
+
+1. A REGRA DO SUFIXO .TXT (OBRIGATÓRIA)
+Arquivos de configuração, infraestrutura, banco de dados ou segredos NÃO devem ser criados ou editados com seus nomes "reais". Eles devem, sem exceção, receber o sufixo `.txt` no final.
+
+Isso impede que o ambiente de desenvolvimento tente executar, ocultar ou corromper esses arquivos críticos.
+
+TABELA DE CONVERSÃO (Exemplos):
+❌ Nome Real (Proibido no Editor)  | ✅ Nome Correto (Obrigatório)
+---------------------------------|-------------------------------
+.env                              | .env.txt
+.dockerignore                     | .dockerignore.txt
+Dockerfile                        | Dockerfile.txt
+nginx.conf                        | nginx.conf.txt
+init.sql                          | init.sql.txt
+qualquer_migration.sql            | qualquer_migration.sql.txt
+backend/main.py                   | backend/main.py.txt
+backend/database.py               | backend/database.py.txt
+backend/routers/ingest.py         | backend/routers/ingest.py.txt
+backend/routers/retrieve.py       | backend/routers/retrieve.py.txt
+backend/workers/embedding_processor.py | backend/workers/embedding_processor.py.txt
+
+
+2. INSTRUÇÕES DE DEPLOY
+Sempre que você criar ou modificar esses arquivos, você deve assumir que, no ambiente de produção (VPS/Servidor Real), eles serão renomeados de volta para o original.
+
+Ao fornecer scripts de instalação ou README, inclua os comandos de renomeação:
+Exemplo:
+`mv .env.txt .env`
+`mv backend/Dockerfile.txt backend/Dockerfile`
+`mv nginx/nginx.conf.txt nginx/nginx.conf`
+
+3. INTEGRIDADE DE REFERÊNCIA
+- Respeite integralmente a nomenclatura dos arquivos existentes.
+- Se o arquivo já existe como `server.ts`, não mude para `index.ts`.
+- Se o arquivo é `Dockerfile.txt`, edite-o como `Dockerfile.txt`.
+- Se vai falar de tal arquivo dentro de outro arquivo ele deve ter o nome real sem o .txt pois só será executado comandos mv par remover o .txt do nome e não dentro dos arquivos em referencia, por isso dentro dos arquivos ao fazer referencia a outro deve ter o nome certo sem  'txt'
+
+4. MOTIVAÇÃO TÉCNICA
+Muitas IDEs Web possuem "filesystems virtuais" que bugam ao lidar com arquivos dotfiles (.env) ou arquivos sem extensão clara (Dockerfile). O uso do `.txt` garante que o conteúdo seja tratado como texto puro, preservando a codificação e permitindo a edição segura pela IA.

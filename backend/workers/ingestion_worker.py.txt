@@ -1,0 +1,146 @@
+import time
+import json
+import logging
+import sys
+import os
+import numpy as np
+from sqlalchemy import text
+
+# Add parent dir to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.database import SessionLocal
+from core.vector_store import qdrant_client
+from utils.ml_engine import generate_embedding, generate_fingerprint, rerank_pairs
+import openai
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("IngestionWorker")
+
+def extract_facts_llm(content):
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key: return []
+    
+    # PROMPT AVANÇADO: DETECÇÃO DE PERSONA E CONTEXTO SOCIAL
+    prompt = f"""
+    Analyze the text deeply. Extract atomic facts about the user or world.
+    
+    THE CORE TASK: Identify the SOCIAL CONTEXT or PERSONA active in this statement.
+    Truth is relative. A user can love meat with family but be vegan with friends.
+    
+    Rules for 'scope':
+    1. If the text mentions specific people/groups (mom, boss, friends), use that as scope (e.g., 'family', 'work', 'social_circle').
+    2. If it mentions a specific location/event (stadium, church, trip), use that (e.g., 'match_day', 'travel').
+    3. If it's a general statement ("I like blue"), use 'general'.
+    4. Detect 'Public' vs 'Private' truth.
+    
+    Examples:
+    - "Don't tell my wife I bought this" -> Fact: bought item, Scope: "private_secret"
+    - "I'm a huge Santos fan when playing FIFA" -> Fact: supports Santos, Scope: "gaming"
+    - "My favorite meat is chicken" -> Fact: favorite_meat=chicken, Scope: "general"
+    - "Actually, I prefer Picanha at BBQs" -> Fact: favorite_meat=picanha, Scope: "bbq_event"
+    
+    Output JSON:
+    {{
+      "facts": [
+        {{
+            "subject": "string (usually 'user' or name)", 
+            "predicate": "string (verb)", 
+            "object": "string", 
+            "type": "preference|attribute|event|relationship", 
+            "scope": "string",
+            "confidence": 0.0-1.0
+        }}
+      ]
+    }}
+    
+    Text: {content}
+    """
+    
+    try:
+        client = openai.OpenAI(api_key=api_key)
+        resp = client.chat.completions.create(
+            model="gpt-3.5-turbo-0125",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(resp.choices[0].message.content).get("facts", [])
+    except Exception as e:
+        logger.error(f"LLM Error: {e}")
+        return []
+
+def run_pipeline():
+    db = SessionLocal()
+    try:
+        # Fetch Pending
+        events = db.execute(text("SELECT id, payload, content_hash FROM raw_events WHERE processing_stage = 'pending' LIMIT 10")).fetchall()
+        
+        for event in events:
+            evt_id = str(event[0])
+            payload = event[1]
+            if isinstance(payload, str): payload = json.loads(payload)
+            
+            text_content = payload.get('content', {}).get('text', '')
+            if not text_content:
+                db.execute(text("UPDATE raw_events SET processing_stage = 'completed' WHERE id = :id"), {"id": evt_id})
+                db.commit()
+                continue
+                
+            # 1. Embeddings & Fingerprint
+            vec = generate_embedding(text_content)
+            fingerprint = generate_fingerprint(vec)
+            
+            # 2. Store Vectors
+            qdrant_client.upsert("semantic_vectors", points=[{
+                "id": evt_id, "vector": vec, 
+                "payload": {"ref_id": evt_id, "ref_type": "event", "content": text_content[:500]}
+            }])
+            qdrant_client.upsert("fingerprints", points=[{
+                "id": evt_id, "vector": fingerprint, 
+                "payload": {"ref_id": evt_id, "ref_type": "event"}
+            }])
+            
+            # 3. Clustering
+            hits = qdrant_client.search("fingerprints", query_vector=fingerprint, limit=10)
+            
+            # 4. Extract Facts with Scope
+            facts = extract_facts_llm(text_content)
+            for f in facts:
+                scope = f.get('scope', 'general').lower().replace(" ", "_")
+                
+                # Check duplication matches EXACT scope
+                existing = db.execute(text("""
+                    SELECT id, confidence FROM atomic_facts 
+                    WHERE subject=:s AND predicate=:p AND object=:o AND scope_context=:sc
+                """), 
+                    {"s": f['subject'], "p": f['predicate'], "o": f['object'], "sc": scope}).fetchone()
+                
+                if existing:
+                    db.execute(text("UPDATE atomic_facts SET confidence = LEAST(confidence * 1.15, 1.0), validation_count = validation_count + 1 WHERE id = :id"), {"id": existing[0]})
+                else:
+                    db.execute(text("""
+                        INSERT INTO atomic_facts (subject, predicate, object, fact_type, confidence, source_event_id, scope_context) 
+                        VALUES (:s, :p, :o, :t, :c, :eid, :sc)
+                    """),
+                        {
+                            "s": f['subject'], "p": f['predicate'], "o": f['object'], 
+                            "t": f['type'], "c": f['confidence'], "eid": evt_id,
+                            "sc": scope
+                        })
+
+            # 5. Mark Embedded
+            db.execute(text("UPDATE raw_events SET processing_stage = 'embedded' WHERE id = :id"), {"id": evt_id})
+            db.commit()
+            logger.info(f"Event {evt_id} processed: {len(facts)} facts extracted.")
+            
+    except Exception as e:
+        logger.error(f"Pipeline Error: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    logger.info("Ingestion Worker Started (Poly-Truth Enabled)")
+    while True:
+        run_pipeline()
+        time.sleep(2)

@@ -1,0 +1,4 @@
+# DEPRECATED
+# This functionality has been split into:
+# - workers/ingestion_worker.py
+# - workers/consolidation_worker.py

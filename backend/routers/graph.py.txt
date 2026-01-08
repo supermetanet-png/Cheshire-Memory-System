@@ -1,0 +1,47 @@
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from core.database import get_db
+# In a strict environment, import get_current_user
+# from routers.auth import get_current_user
+
+router = APIRouter()
+
+@router.get("/graph-data")
+async def get_graph_data(limit: int = 50, db: Session = Depends(get_db)):
+    """
+    Returns nodes and edges from the REAL external database.
+    Nodes = Actors, Semantic Clusters
+    Edges = Relationships (Atomic Facts)
+    """
+    
+    nodes = []
+    links = []
+    
+    try:
+        # 1. Get Actors (from Raw Events)
+        actors = db.execute(text("SELECT DISTINCT actor_id FROM raw_events LIMIT :limit"), {"limit": limit}).fetchall()
+        for a in actors:
+            nodes.append({"id": a[0], "group": "actor", "radius": 10})
+
+        # 2. Get Facts (Edges)
+        facts = db.execute(text("SELECT subject, predicate, object, id FROM atomic_facts LIMIT :limit"), {"limit": limit}).fetchall()
+        
+        for f in facts:
+            # Ensure 'object' node exists if it's a concept
+            obj_id = f.object
+            # Simple check if node exists
+            if not any(n['id'] == obj_id for n in nodes):
+                 nodes.append({"id": obj_id, "group": "concept", "radius": 5})
+                 
+            links.append({
+                "source": f.subject,
+                "target": obj_id,
+                "label": f.predicate,
+                "value": 1
+            })
+            
+        return {"nodes": nodes, "links": links}
+    except Exception as e:
+        print(f"Graph Data Error: {e}")
+        return {"nodes": [], "links": []}

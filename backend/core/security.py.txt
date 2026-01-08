@@ -1,0 +1,19 @@
+from fastapi import Security, HTTPException, status
+from fastapi.security import APIKeyHeader
+from core.config import settings
+import os
+
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+async def get_api_key(api_key_header: str = Security(api_key_header)):
+    # In production, use a secure comparison or a list of keys
+    # For this setup, we expect the client to send the same key configured in .env
+    expected_key = os.getenv("CASCATA_API_KEY", "cascata_default_secret")
+    
+    if api_key_header == expected_key:
+        return api_key_header
+    
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Could not validate credentials"
+    )

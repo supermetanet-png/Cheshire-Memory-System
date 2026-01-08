@@ -1,0 +1,70 @@
+from fastapi import FastAPI, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from routers import ingest, retrieve, graph, auth, signals
+from core.config import settings
+from core.database import SessionLocal
+import os
+import time
+
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    openapi_url=f"{settings.API_V1_STR}/openapi.json"
+)
+
+# CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Startup Event: Auto-Migrate External DB
+@app.on_event("startup")
+def startup_db_check():
+    print("Connecting to External DB...")
+    db = SessionLocal()
+    try:
+        # Retry logic for DB connection
+        for i in range(3):
+            try:
+                db.execute(text("SELECT 1"))
+                break
+            except Exception:
+                print(f"Waiting for DB... ({i+1}/3)")
+                time.sleep(2)
+        
+        # Check if tables exist
+        try:
+            db.execute(text("SELECT 1 FROM raw_events LIMIT 1"))
+            print("Tables exist. Skipping initialization.")
+        except Exception:
+            print("Tables missing. Running init.sql on External DB...")
+            db.rollback()
+            # Read init.sql
+            with open("/database_scripts/init.sql", "r") as f:
+                sql_script = f.read()
+                # Simple split by ; isn't perfect for all PL/SQL but works for this schema
+                statements = sql_script.split(';')
+                for statement in statements:
+                    if statement.strip():
+                        db.execute(text(statement))
+                db.commit()
+            print("Database initialized successfully.")
+    except Exception as e:
+        print(f"Database Initialization Failed: {e}")
+    finally:
+        db.close()
+
+# Routes
+app.include_router(auth.router, prefix="/auth", tags=["auth"])
+app.include_router(ingest.router, prefix=settings.API_V1_STR, tags=["ingestion"])
+app.include_router(retrieve.router, prefix="/cheshire", tags=["retrieval"])
+app.include_router(graph.router, prefix="/cheshire", tags=["graph"])
+app.include_router(signals.router, prefix=settings.API_V1_STR, tags=["signals"]) # New High Fidelity Endpoint
+
+@app.get("/health")
+def health_check():
+    return {"status": "operational", "system": "Cascata Memory High-Fidelity"}

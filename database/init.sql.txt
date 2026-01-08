@@ -1,0 +1,123 @@
+-- Enable UUID extension
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- 0. AUTHENTICATION
+CREATE TABLE IF NOT EXISTS auth_users (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    username TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT DEFAULT 'admin',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+INSERT INTO auth_users (username, email, password_hash)
+SELECT 'admin', 'admin@cascata.ai', '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxwKc.6IymCs7KKS8s5iZ0Y5b/Y.i'
+WHERE NOT EXISTS (SELECT 1 FROM auth_users WHERE username = 'admin');
+
+-- 1. RAW EVENTS (Ingestion Layer)
+CREATE TABLE IF NOT EXISTS raw_events (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    platform TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    conversation_thread TEXT,
+    content_hash TEXT UNIQUE,
+    payload JSONB NOT NULL,
+    processing_stage TEXT DEFAULT 'pending', -- pending, embedded, clustered, consolidated, completed
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    processed_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_raw_events_stage ON raw_events(processing_stage) WHERE processing_stage != 'completed';
+CREATE INDEX IF NOT EXISTS idx_raw_events_actor ON raw_events(actor_id);
+CREATE INDEX IF NOT EXISTS idx_raw_events_hash ON raw_events(content_hash);
+
+-- 2. SEMANTIC CLUSTERS (Knowledge Organization)
+CREATE TABLE IF NOT EXISTS semantic_clusters (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    cluster_type TEXT DEFAULT 'topic',
+    title TEXT NOT NULL,
+    summary TEXT,
+    facts_json JSONB DEFAULT '[]',
+    importance FLOAT DEFAULT 0.3,
+    certainty FLOAT DEFAULT 0.5,
+    recency_weight FLOAT DEFAULT 1.0,
+    related_actors TEXT[],
+    conversation_threads TEXT[],
+    last_accessed TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    access_count INT DEFAULT 0
+);
+
+-- 3. ATOMIC FACTS (Granular Memory - Agora com Contexto/Escopo)
+CREATE TABLE IF NOT EXISTS atomic_facts (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    subject TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object TEXT NOT NULL,
+    scope_context TEXT DEFAULT 'general', -- ONDE isso é verdade (ex: "família", "futebol", "trabalho")
+    fact_type TEXT,
+    confidence FLOAT DEFAULT 0.5,
+    validation_count INT DEFAULT 0,
+    contradiction_count INT DEFAULT 0,
+    source_event_id UUID REFERENCES raw_events(id),
+    cluster_id UUID REFERENCES semantic_clusters(id),
+    metadata JSONB DEFAULT '{}',
+    valid_from TIMESTAMPTZ DEFAULT NOW(),
+    last_validated TIMESTAMPTZ,
+    is_active BOOLEAN DEFAULT TRUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_facts_subject ON atomic_facts(subject);
+CREATE INDEX IF NOT EXISTS idx_facts_triple ON atomic_facts(subject, predicate, object);
+CREATE INDEX IF NOT EXISTS idx_facts_scope ON atomic_facts(scope_context);
+
+-- 4. KNOWLEDGE GRAPH NODES (Consolidated Memory)
+CREATE TABLE IF NOT EXISTS knowledge_nodes (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  node_type TEXT, -- entity, topic, preference
+  label TEXT NOT NULL,
+  description TEXT,
+  properties JSONB DEFAULT '{}',
+  certainty FLOAT DEFAULT 0.5,
+  importance FLOAT DEFAULT 0.3,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  last_updated TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 5. KNOWLEDGE GRAPH EDGES
+CREATE TABLE IF NOT EXISTS knowledge_edges (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  source_node UUID REFERENCES knowledge_nodes(id) ON DELETE CASCADE,
+  target_node UUID REFERENCES knowledge_nodes(id) ON DELETE CASCADE,
+  relation_type TEXT NOT NULL,
+  weight FLOAT DEFAULT 1.0,
+  confidence FLOAT DEFAULT 0.5,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  last_reinforced TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 6. VALIDATION SIGNALS (The Learning Loop)
+CREATE TABLE IF NOT EXISTS validation_signals (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  signal_type TEXT NOT NULL, -- confirmation, correction, contradiction
+  target_type TEXT NOT NULL, -- fact, cluster
+  target_id UUID NOT NULL,
+  weight FLOAT DEFAULT 1.0,
+  source TEXT NOT NULL,
+  actor_id TEXT,
+  evidence JSONB DEFAULT '{}',
+  processed BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 7. CONTRADICTION FLAGS
+CREATE TABLE IF NOT EXISTS contradiction_flags (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  fact_a_id UUID REFERENCES atomic_facts(id),
+  fact_b_id UUID REFERENCES atomic_facts(id),
+  severity TEXT DEFAULT 'high',
+  status TEXT DEFAULT 'pending_review',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);

@@ -1,0 +1,94 @@
+import time
+import logging
+import sys
+import os
+import json
+from sqlalchemy import text
+
+# Add parent dir to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.database import SessionLocal
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("SignalWorker")
+
+def process_signals():
+    db = SessionLocal()
+    try:
+        # Fetch unprocessed signals
+        signals = db.execute(text("""
+            SELECT id, signal_type, target_type, target_id, weight, evidence 
+            FROM validation_signals 
+            WHERE processed = FALSE 
+            ORDER BY created_at ASC 
+            LIMIT 50
+        """)).fetchall()
+
+        if not signals:
+            return
+
+        logger.info(f"Processing {len(signals)} validation signals...")
+
+        for signal in signals:
+            sig_id, sig_type, target_type, target_id, weight, evidence = signal
+            
+            # Logic: Confirmation boosts confidence, Contradiction reduces it
+            if sig_type in ['confirmation', 'verified', 'purchase', 'like']:
+                multiplier = 0.15 * weight
+                
+                if target_type == 'fact':
+                    db.execute(text("""
+                        UPDATE atomic_facts 
+                        SET confidence = LEAST(confidence + :m, 1.0),
+                            validation_count = validation_count + 1,
+                            last_validated = NOW()
+                        WHERE id = :tid
+                    """), {"m": multiplier, "tid": target_id})
+                    
+                elif target_type == 'cluster':
+                    db.execute(text("""
+                        UPDATE semantic_clusters 
+                        SET certainty = LEAST(certainty + :m, 1.0),
+                            importance = LEAST(importance + (:m * 0.5), 1.0)
+                        WHERE id = :tid
+                    """), {"m": multiplier, "tid": target_id})
+
+            elif sig_type in ['contradiction', 'correction', 'rejection']:
+                penalty = 0.25 * weight
+                
+                if target_type == 'fact':
+                    # Penalize
+                    db.execute(text("""
+                        UPDATE atomic_facts 
+                        SET confidence = GREATEST(confidence - :p, 0.0),
+                            contradiction_count = contradiction_count + 1
+                        WHERE id = :tid
+                    """), {"p": penalty, "tid": target_id})
+                    
+                    # Soft Delete if confidence drops too low (The "Forgetting" Mechanism)
+                    db.execute(text("UPDATE atomic_facts SET is_active = FALSE WHERE id = :tid AND confidence < 0.15"), {"tid": target_id})
+                
+                elif target_type == 'cluster':
+                    db.execute(text("""
+                        UPDATE semantic_clusters 
+                        SET certainty = GREATEST(certainty - :p, 0.0)
+                        WHERE id = :tid
+                    """), {"p": penalty, "tid": target_id})
+
+            # Mark signal as processed
+            db.execute(text("UPDATE validation_signals SET processed = TRUE WHERE id = :id"), {"id": sig_id})
+            
+        db.commit()
+
+    except Exception as e:
+        logger.error(f"Signal Processing Error: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    logger.info("Signal Processor Started (Feedback Loop Active)")
+    while True:
+        process_signals()
+        time.sleep(10) # Fast loop for responsiveness

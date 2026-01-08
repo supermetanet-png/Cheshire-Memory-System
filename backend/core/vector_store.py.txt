@@ -1,0 +1,30 @@
+from qdrant_client import QdrantClient
+from core.config import settings
+
+# Initialize Qdrant Client
+qdrant_client = QdrantClient(url=settings.QDRANT_URL)
+
+def ensure_collections():
+    """Ensure required collections exist on startup"""
+    collections = qdrant_client.get_collections().collections
+    collection_names = [c.name for c in collections]
+    
+    # 1. Semantic Vectors (768D)
+    if "semantic_vectors" not in collection_names:
+        qdrant_client.create_collection(
+            collection_name="semantic_vectors",
+            vectors_config={"size": 768, "distance": "Cosine"}
+        )
+    
+    # 2. Fingerprints (64D - PCA Compressed)
+    if "fingerprints" not in collection_names:
+        qdrant_client.create_collection(
+            collection_name="fingerprints",
+            vectors_config={"size": 64, "distance": "Cosine"}
+        )
+
+# Run on import (safe for this architecture)
+try:
+    ensure_collections()
+except Exception as e:
+    print(f"Warning: Could not connect to Qdrant on init: {e}")

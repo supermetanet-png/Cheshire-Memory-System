@@ -1,0 +1,46 @@
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from typing import Dict, Any, Optional
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from core.database import get_db
+
+router = APIRouter()
+
+class ValidationSignal(BaseModel):
+    signal_type: str # confirmation, correction, contradiction
+    target_type: str # fact, cluster
+    target_id: str
+    weight: Optional[float] = 1.0
+    source: str
+    evidence: Optional[Dict[str, Any]] = {}
+
+@router.post("/validation-signal")
+async def create_signal(signal: ValidationSignal, db: Session = Depends(get_db)):
+    """
+    Receives feedback to correct memory.
+    Example: User says 'No, I hate pizza'.
+    System creates a 'contradiction' signal for the 'likes pizza' fact.
+    """
+    try:
+        query = text("""
+            INSERT INTO validation_signals (signal_type, target_type, target_id, weight, source, evidence)
+            VALUES (:st, :tt, :tid, :w, :src, :ev)
+            RETURNING id
+        """)
+        
+        result = db.execute(query, {
+            "st": signal.signal_type,
+            "tt": signal.target_type,
+            "tid": signal.target_id,
+            "w": signal.weight,
+            "src": signal.source,
+            "ev": json.dumps(signal.evidence) if signal.evidence else '{}'
+        })
+        db.commit()
+        
+        return {"status": "signal_received", "id": str(result.fetchone()[0])}
+        
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))

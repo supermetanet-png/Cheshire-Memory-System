@@ -1,0 +1,775 @@
+// ========================================
+// NORMALIZADOR UNIFICADO DE WEBHOOKS
+// WhatsApp Cloud API + Instagram Messaging API
+// ========================================
+
+// FunÃ§Ã£o auxiliar para remover campos null/undefined/vazios
+function cleanObject(obj) {
+  if (Array.isArray(obj)) {
+    return obj.map(cleanObject).filter(v => v != null);
+  } else if (obj !== null && typeof obj === 'object') {
+    return Object.entries(obj)
+      .reduce((acc, [key, value]) => {
+        const cleaned = cleanObject(value);
+        if (cleaned != null && cleaned !== '' && 
+            !(typeof cleaned === 'object' && Object.keys(cleaned).length === 0) &&
+            !(Array.isArray(cleaned) && cleaned.length === 0)) {
+          acc[key] = cleaned;
+        }
+        return acc;
+      }, {});
+  }
+  return obj;
+}
+
+// Loop sobre todos os items recebidos
+for (const item of $input.all()) {
+  const data = item.json;
+  
+  // Objeto normalizado que serÃ¡ retornado
+  const normalized = {
+    // ========== IDENTIFICAÃ‡ÃƒO DA PLATAFORMA ==========
+    platform: null,              // "whatsapp" ou "instagram"
+    event_type: null,            // "message", "comment", "mention", "story_reply", "story_mention", "status"
+    event_subtype: null,         // Detalhes especÃ­ficos do evento
+    
+    // ========== ROTEAMENTO FÃCIL (Para usar no n8n Switch) ==========
+    has_media: false,            // TRUE se tem qualquer tipo de mÃ­dia envolvida
+    has_text_only: false,        // TRUE se Ã© apenas texto puro (sem mÃ­dia, sem localizaÃ§Ã£o)
+    has_location: false,         // TRUE se tem localizaÃ§Ã£o
+    route_to: null,              // "media", "text", "location" - Facilita roteamento no Switch
+    
+    // ========== IDENTIFICADORES ==========
+    message_id: null,
+    conversation_id: null,
+    timestamp: null,
+    timestamp_ms: null,
+    
+    // ========== REMETENTE (FROM) ==========
+    from: {
+      id: null,                  // ID do usuÃ¡rio que enviou
+      phone: null,               // NÃºmero WhatsApp (apenas WhatsApp)
+      username: null,            // Username Instagram (apenas Instagram)
+      name: null,                // Nome do perfil
+      profile_pic: null          // URL da foto de perfil (quando disponÃ­vel)
+    },
+    
+    // ========== DESTINATÃRIO (TO) ==========
+    to: {
+      id: null,                  // ID do seu nÃºmero/perfil
+      phone: null,               // Seu nÃºmero WhatsApp
+      display_phone: null,       // NÃºmero formatado para exibiÃ§Ã£o
+      business_id: null          // ID da conta business
+    },
+    
+    // ========== CONTEÃšDO DA MENSAGEM ==========
+    content: {
+      type: null,                // "text", "image", "video", "audio", "document", "sticker", "location", "contacts", "interactive", "button", "reaction", "unsupported"
+      
+      // TEXTO
+      text: null,
+      caption: null,             // Legenda de mÃ­dia
+      
+      // MÃDIA
+      media: {
+        type: null,              // "image", "video", "audio", "document", "sticker", "voice"
+        id: null,
+        url: null,               // URL para download (Instagram) ou ID (WhatsApp)
+        mime_type: null,
+        sha256: null,
+        file_size: null,
+        filename: null,
+        animated: null,          // Para stickers
+        voice: null              // Se Ã© mensagem de voz
+      },
+      
+      // LOCALIZAÃ‡ÃƒO
+      location: {
+        latitude: null,
+        longitude: null,
+        name: null,
+        address: null,
+        url: null
+      },
+      
+      // CONTATOS
+      contacts: null,            // Array de contatos compartilhados
+      
+      // BOTÃ•ES E INTERATIVOS
+      button: {
+        type: null,              // "button_reply", "quick_reply"
+        text: null,
+        payload: null
+      },
+      
+      interactive: {
+        type: null,              // "button_reply", "list_reply"
+        id: null,
+        title: null,
+        description: null
+      },
+      
+      // REAÃ‡ÃƒO
+      reaction: {
+        message_id: null,
+        emoji: null,
+        remove: null             // true se estÃ¡ removendo reaÃ§Ã£o
+      },
+      
+      // ORDEM/PRODUTO (WhatsApp Business)
+      order: null,
+      product: null
+    },
+    
+    // ========== CONTEXTO (Resposta/Encaminhamento) ==========
+    context: {
+      has_context: false,
+      message_id: null,          // ID da mensagem sendo respondida
+      from: null,                // Quem enviou a mensagem original
+      is_reply: false,
+      is_forwarded: false,
+      forwarded_many_times: false,
+      frequently_forwarded: false
+    },
+    
+    // ========== INSTAGRAM ESPECÃFICO ==========
+    instagram: {
+      is_echo: false,            // Mensagem enviada por vocÃª
+      is_deleted: false,         // Mensagem foi deletada
+      
+      // STORY
+      story: {
+        is_story_reply: false,
+        is_story_mention: false,
+        story_id: null,
+        story_url: null,
+        media_id: null
+      },
+      
+      // COMENTÃRIOS (funciona para POSTS, REELS, STORIES, IGTV)
+      comment: {
+        is_comment: false,
+        comment_id: null,
+        media_id: null,
+        media_type: null,        // "FEED", "REELS", "STORY", "IGTV"
+        parent_comment_id: null, // Se Ã© resposta a comentÃ¡rio
+        permalink: null          // Link direto para o comentÃ¡rio
+      },
+      
+      // MENÃ‡Ã•ES
+      mention: {
+        is_mention: false,
+        media_id: null,
+        media_type: null
+      },
+      
+      // QUICK REPLIES
+      quick_reply: {
+        payload: null,
+        title: null
+      },
+      
+      // ICE BREAKERS
+      ice_breaker: {
+        payload: null
+      },
+      
+      // SHARE DE MÃDIA
+      media_share: {
+        is_share: false,
+        shared_media_id: null,
+        shared_media_type: null  // "REEL", "POST", "STORY"
+      }
+    },
+    
+    // ========== WHATSAPP ESPECÃFICO ==========
+    whatsapp: {
+      // STATUS DE MENSAGEM
+      status: {
+        is_status: false,
+        status: null,            // "sent", "delivered", "read", "failed", "deleted"
+        recipient_id: null,
+        conversation: null,
+        pricing: null,
+        biz_opaque_callback_data: null
+      },
+      
+      // REFERRAL (AnÃºncios)
+      referral: {
+        source_url: null,
+        source_type: null,
+        source_id: null,
+        headline: null,
+        body: null,
+        media_type: null,
+        image_url: null,
+        video_url: null,
+        thumbnail_url: null
+      },
+      
+      // SYSTEM MESSAGES
+      system: {
+        is_system: false,
+        type: null,              // "customer_identity_changed", "customer_changed_number"
+        identity: null,
+        new_wa_id: null,
+        old_wa_id: null
+      }
+    },
+    
+    // ========== METADADOS ==========
+    metadata: {
+      entry_id: null,
+      field: null,
+      phone_number_id: null,
+      display_phone_number: null,
+      raw_object_type: null      // "whatsapp_business_account", "instagram", "page"
+    },
+    
+    // ========== ERROS ==========
+    errors: null,
+    
+    // ========== DADOS BRUTOS (para debug) ==========
+    _raw: data
+  };
+  
+  // ========================================
+  // DETECTAR PLATAFORMA E TIPO DE EVENTO
+  // ========================================
+  
+  // WHATSAPP
+  if (data.messaging_product === "whatsapp" || data.object === "whatsapp_business_account") {
+    normalized.platform = "whatsapp";
+    normalized.metadata.raw_object_type = data.object;
+    
+    // Extrair do array entry[0].changes[0].value
+    const entry = data.entry?.[0] || data;
+    const change = entry.changes?.[0];
+    const value = change?.value || data;
+    
+    normalized.metadata.entry_id = entry.id;
+    normalized.metadata.field = change?.field || data.field;
+    normalized.metadata.phone_number_id = value.metadata?.phone_number_id;
+    normalized.metadata.display_phone_number = value.metadata?.display_phone_number;
+    
+    // MENSAGENS
+    if (value.messages && value.messages.length > 0) {
+      const msg = value.messages[0];
+      normalized.event_type = "message";
+      normalized.message_id = msg.id;
+      normalized.timestamp = msg.timestamp;
+      normalized.timestamp_ms = parseInt(msg.timestamp) * 1000;
+      
+      // FROM
+      normalized.from.id = msg.from;
+      normalized.from.phone = msg.from;
+      const contact = value.contacts?.[0];
+      if (contact) {
+        normalized.from.name = contact.profile?.name;
+        normalized.from.id = contact.wa_id;
+      }
+      
+      // TO
+      normalized.to.id = value.metadata?.phone_number_id;
+      normalized.to.phone = value.metadata?.display_phone_number;
+      normalized.to.display_phone = value.metadata?.display_phone_number;
+      
+      // TIPO DE CONTEÃšDO
+      normalized.content.type = msg.type;
+      
+      // TEXTO
+      if (msg.type === "text") {
+        normalized.content.text = msg.text?.body;
+      }
+      
+      // IMAGEM
+      else if (msg.type === "image") {
+        normalized.content.media.type = "image";
+        normalized.content.media.id = msg.image?.id;
+        normalized.content.media.mime_type = msg.image?.mime_type;
+        normalized.content.media.sha256 = msg.image?.sha256;
+        normalized.content.caption = msg.image?.caption;
+      }
+      
+      // VÃDEO
+      else if (msg.type === "video") {
+        normalized.content.media.type = "video";
+        normalized.content.media.id = msg.video?.id;
+        normalized.content.media.mime_type = msg.video?.mime_type;
+        normalized.content.media.sha256 = msg.video?.sha256;
+        normalized.content.media.file_size = msg.video?.file_size;
+        normalized.content.caption = msg.video?.caption;
+      }
+      
+      // ÃUDIO / VOZ
+      else if (msg.type === "audio") {
+        normalized.content.media.type = "audio";
+        normalized.content.media.id = msg.audio?.id;
+        normalized.content.media.mime_type = msg.audio?.mime_type;
+        normalized.content.media.sha256 = msg.audio?.sha256;
+        normalized.content.media.voice = msg.audio?.voice || false;
+      }
+      
+      // DOCUMENTO
+      else if (msg.type === "document") {
+        normalized.content.media.type = "document";
+        normalized.content.media.id = msg.document?.id;
+        normalized.content.media.mime_type = msg.document?.mime_type;
+        normalized.content.media.sha256 = msg.document?.sha256;
+        normalized.content.media.file_size = msg.document?.file_size;
+        normalized.content.media.filename = msg.document?.filename;
+        normalized.content.caption = msg.document?.caption;
+      }
+      
+      // STICKER
+      else if (msg.type === "sticker") {
+        normalized.content.media.type = "sticker";
+        normalized.content.media.id = msg.sticker?.id;
+        normalized.content.media.mime_type = msg.sticker?.mime_type;
+        normalized.content.media.sha256 = msg.sticker?.sha256;
+        normalized.content.media.animated = msg.sticker?.animated;
+      }
+      
+      // LOCALIZAÃ‡ÃƒO
+      else if (msg.type === "location") {
+        normalized.content.location.latitude = msg.location?.latitude;
+        normalized.content.location.longitude = msg.location?.longitude;
+        normalized.content.location.name = msg.location?.name;
+        normalized.content.location.address = msg.location?.address;
+      }
+      
+      // CONTATOS
+      else if (msg.type === "contacts") {
+        normalized.content.contacts = msg.contacts;
+      }
+      
+      // BOTÃƒO
+      else if (msg.type === "button") {
+        normalized.content.button.type = "button_reply";
+        normalized.content.button.text = msg.button?.text;
+        normalized.content.button.payload = msg.button?.payload;
+      }
+      
+      // INTERATIVO
+      else if (msg.type === "interactive") {
+        normalized.content.interactive.type = msg.interactive?.type;
+        if (msg.interactive?.button_reply) {
+          normalized.content.interactive.id = msg.interactive.button_reply.id;
+          normalized.content.interactive.title = msg.interactive.button_reply.title;
+        } else if (msg.interactive?.list_reply) {
+          normalized.content.interactive.id = msg.interactive.list_reply.id;
+          normalized.content.interactive.title = msg.interactive.list_reply.title;
+          normalized.content.interactive.description = msg.interactive.list_reply.description;
+        }
+      }
+      
+      // REAÃ‡ÃƒO
+      else if (msg.type === "reaction") {
+        normalized.content.reaction.message_id = msg.reaction?.message_id;
+        normalized.content.reaction.emoji = msg.reaction?.emoji;
+        normalized.content.reaction.remove = !msg.reaction?.emoji; // Se nÃ£o tem emoji, estÃ¡ removendo
+      }
+      
+      // ORDEM
+      else if (msg.type === "order") {
+        normalized.content.order = msg.order;
+      }
+      
+      // CONTEXTO (Resposta/Encaminhamento)
+      if (msg.context) {
+        normalized.context.has_context = true;
+        normalized.context.message_id = msg.context.id;
+        normalized.context.from = msg.context.from;
+        normalized.context.is_forwarded = msg.context.forwarded || false;
+        normalized.context.is_reply = !msg.context.forwarded;
+        normalized.context.forwarded_many_times = msg.context.frequently_forwarded || false;
+        normalized.context.frequently_forwarded = msg.context.frequently_forwarded || false;
+      }
+      
+      // REFERRAL (de anÃºncios)
+      if (msg.referral) {
+        normalized.whatsapp.referral.source_url = msg.referral.source_url;
+        normalized.whatsapp.referral.source_type = msg.referral.source_type;
+        normalized.whatsapp.referral.source_id = msg.referral.source_id;
+        normalized.whatsapp.referral.headline = msg.referral.headline;
+        normalized.whatsapp.referral.body = msg.referral.body;
+        normalized.whatsapp.referral.media_type = msg.referral.media_type;
+        normalized.whatsapp.referral.image_url = msg.referral.image_url;
+        normalized.whatsapp.referral.video_url = msg.referral.video_url;
+        normalized.whatsapp.referral.thumbnail_url = msg.referral.thumbnail_url;
+      }
+      
+      // SYSTEM MESSAGES
+      if (msg.type === "system") {
+        normalized.whatsapp.system.is_system = true;
+        normalized.whatsapp.system.type = msg.system?.type;
+        normalized.whatsapp.system.identity = msg.system?.identity;
+        normalized.whatsapp.system.new_wa_id = msg.system?.new_wa_id;
+        normalized.whatsapp.system.old_wa_id = msg.system?.wa_id;
+      }
+      
+      // ERROS
+      if (msg.errors) {
+        normalized.errors = msg.errors;
+      }
+    }
+    
+    // STATUS DE MENSAGEM
+    else if (value.statuses && value.statuses.length > 0) {
+      const status = value.statuses[0];
+      normalized.event_type = "status";
+      normalized.whatsapp.status.is_status = true;
+      normalized.whatsapp.status.status = status.status;
+      normalized.message_id = status.id;
+      normalized.whatsapp.status.recipient_id = status.recipient_id;
+      normalized.timestamp = status.timestamp;
+      normalized.timestamp_ms = parseInt(status.timestamp) * 1000;
+      normalized.whatsapp.status.conversation = status.conversation;
+      normalized.whatsapp.status.pricing = status.pricing;
+      normalized.whatsapp.status.biz_opaque_callback_data = status.biz_opaque_callback_data;
+      
+      if (status.errors) {
+        normalized.errors = status.errors;
+      }
+    }
+  }
+  
+  // ========================================
+  // INSTAGRAM
+  // ========================================
+  else if (data.eventType || data.object === "instagram" || data.senderId || data.messaging) {
+    normalized.platform = "instagram";
+    
+    // FORMATO SIMPLIFICADO (seu exemplo)
+    if (data.eventType) {
+      normalized.event_type = data.eventType;
+      normalized.message_id = data.messageId || data.commentId;
+      normalized.timestamp = data.timestamp;
+      normalized.timestamp_ms = data.timestamp;
+      normalized.metadata.entry_id = data.entryId;
+      
+      // MENSAGEM DIRETA
+      if (data.eventType === "message") {
+        normalized.from.id = data.senderId;
+        normalized.from.username = data.fromUsername;
+        normalized.to.id = data.recipientId || data.entryId;
+        normalized.instagram.is_echo = data.isEcho || false;
+        
+        // TEXTO
+        if (data.text) {
+          normalized.content.type = "text";
+          normalized.content.text = data.text;
+        }
+        
+        // ATTACHMENTS (compartilhamento de reels, posts, etc)
+        if (data.attachments && data.attachments.length > 0) {
+          const attachment = data.attachments[0];
+          
+          // IG REEL compartilhado
+          if (attachment.type === "ig_reel") {
+            normalized.content.type = "ig_reel";
+            normalized.content.media.type = "ig_reel";
+            normalized.content.media.id = attachment.payload?.reel_video_id;
+            normalized.content.media.url = attachment.payload?.url;
+            normalized.content.caption = attachment.payload?.title;
+            normalized.instagram.media_share.is_share = true;
+            normalized.instagram.media_share.shared_media_id = attachment.payload?.reel_video_id;
+            normalized.instagram.media_share.shared_media_type = "REEL";
+          }
+          
+          // IG POST compartilhado
+          else if (attachment.type === "ig_post" || attachment.type === "share") {
+            normalized.content.type = "ig_post";
+            normalized.content.media.type = "ig_post";
+            normalized.content.media.id = attachment.payload?.id;
+            normalized.content.media.url = attachment.payload?.url;
+            normalized.content.caption = attachment.payload?.title;
+            normalized.instagram.media_share.is_share = true;
+            normalized.instagram.media_share.shared_media_id = attachment.payload?.id;
+            normalized.instagram.media_share.shared_media_type = "POST";
+          }
+          
+          // STORY compartilhado
+          else if (attachment.type === "story_mention" || attachment.type === "story_reply") {
+            normalized.content.type = "story";
+            normalized.content.media.type = "story";
+            normalized.content.media.id = attachment.payload?.id;
+            normalized.content.media.url = attachment.payload?.url;
+            normalized.instagram.story.is_story_reply = attachment.type === "story_reply";
+            normalized.instagram.story.is_story_mention = attachment.type === "story_mention";
+            normalized.instagram.story.media_id = attachment.payload?.id;
+          }
+          
+          // IMAGEM/VIDEO/AUDIO (mÃ­dia direta, nÃ£o compartilhamento)
+          else if (attachment.type === "image") {
+            normalized.content.type = "image";
+            normalized.content.media.type = "image";
+            normalized.content.media.url = attachment.payload?.url;
+          }
+          else if (attachment.type === "video") {
+            normalized.content.type = "video";
+            normalized.content.media.type = "video";
+            normalized.content.media.url = attachment.payload?.url;
+          }
+          else if (attachment.type === "audio") {
+            normalized.content.type = "audio";
+            normalized.content.media.type = "audio";
+            normalized.content.media.url = attachment.payload?.url;
+          }
+          else if (attachment.type === "file") {
+            normalized.content.type = "document";
+            normalized.content.media.type = "document";
+            normalized.content.media.url = attachment.payload?.url;
+            normalized.content.media.filename = attachment.payload?.filename;
+          }
+          
+          // Outros tipos genÃ©ricos
+          else {
+            normalized.content.type = attachment.type;
+            normalized.content.media.type = attachment.type;
+            normalized.content.media.url = attachment.payload?.url;
+          }
+        }
+      }
+      
+      // COMENTÃRIO EM POST/REEL/STORY
+      else if (data.eventType === "comment") {
+        normalized.instagram.comment.is_comment = true;
+        normalized.instagram.comment.comment_id = data.commentId;
+        normalized.instagram.comment.media_id = data.mediaId;
+        normalized.instagram.comment.media_type = data.mediaProductType; // FEED, REELS, STORY, IGTV
+        normalized.instagram.comment.parent_comment_id = data.parentCommentId;
+        normalized.from.id = data.fromUserId;
+        normalized.from.username = data.fromUsername;
+        normalized.to.id = data.entryId;
+        normalized.content.type = "text";
+        normalized.content.text = data.text;
+        normalized.context.is_reply = data.isReply || false;
+        normalized.context.has_context = data.isReply || false;
+        
+        // Se Ã© resposta a outro comentÃ¡rio
+        if (data.isReply && data.parentCommentId) {
+          normalized.context.message_id = data.parentCommentId;
+        }
+      }
+      
+      // STORY MENTION
+      else if (data.eventType === "story_mention") {
+        normalized.instagram.mention.is_mention = true;
+        normalized.instagram.story.is_story_mention = true;
+        normalized.instagram.story.media_id = data.mediaId;
+        normalized.instagram.mention.media_id = data.mediaId;
+        normalized.from.id = data.fromUserId;
+        normalized.from.username = data.fromUsername;
+        normalized.content.type = "text";
+        normalized.content.text = data.text;
+      }
+      
+      // STORY REPLY
+      else if (data.eventType === "story_reply") {
+        normalized.instagram.story.is_story_reply = true;
+        normalized.instagram.story.story_id = data.storyId;
+        normalized.instagram.story.media_id = data.mediaId;
+        normalized.from.id = data.senderId;
+        normalized.content.type = "text";
+        normalized.content.text = data.text;
+      }
+    }
+    
+    // FORMATO ENTRY/MESSAGING (Instagram Messaging API oficial)
+    else if (data.entry || data.messaging) {
+      const entry = data.entry?.[0] || data;
+      const messaging = entry.messaging?.[0];
+      
+      if (messaging) {
+        normalized.metadata.entry_id = entry.id;
+        normalized.event_type = "message";
+        normalized.message_id = messaging.message?.mid;
+        normalized.timestamp_ms = messaging.timestamp;
+        normalized.timestamp = Math.floor(messaging.timestamp / 1000).toString();
+        
+        // FROM e TO
+        normalized.from.id = messaging.sender?.id;
+        normalized.to.id = messaging.recipient?.id;
+        
+        // MENSAGEM
+        if (messaging.message) {
+          const msg = messaging.message;
+          normalized.instagram.is_echo = msg.is_echo || false;
+          
+          // TEXTO
+          if (msg.text) {
+            normalized.content.type = "text";
+            normalized.content.text = msg.text;
+          }
+          
+          // ATTACHMENTS (imagem, vÃ­deo, Ã¡udio, etc)
+          if (msg.attachments && msg.attachments.length > 0) {
+            const attachment = msg.attachments[0];
+            normalized.content.media.type = attachment.type;
+            normalized.content.media.url = attachment.payload?.url;
+            
+            if (attachment.type === "image") {
+              normalized.content.type = "image";
+            } else if (attachment.type === "video") {
+              normalized.content.type = "video";
+            } else if (attachment.type === "audio") {
+              normalized.content.type = "audio";
+            } else if (attachment.type === "file") {
+              normalized.content.type = "document";
+            }
+          }
+          
+          // QUICK REPLY
+          if (msg.quick_reply) {
+            normalized.instagram.quick_reply.payload = msg.quick_reply.payload;
+            normalized.instagram.quick_reply.title = msg.quick_reply.title;
+          }
+          
+          // REPLY TO (contexto)
+          if (msg.reply_to) {
+            normalized.context.has_context = true;
+            normalized.context.is_reply = true;
+            normalized.context.message_id = msg.reply_to.mid;
+          }
+          
+          // STORY REPLY
+          if (msg.reply_to?.story) {
+            normalized.instagram.story.is_story_reply = true;
+            normalized.instagram.story.story_id = msg.reply_to.story.id;
+            normalized.instagram.story.story_url = msg.reply_to.story.url;
+          }
+        }
+        
+        // REAÃ‡ÃƒO
+        if (messaging.reaction) {
+          normalized.event_type = "reaction";
+          normalized.content.type = "reaction";
+          normalized.content.reaction.message_id = messaging.reaction.mid;
+          normalized.content.reaction.emoji = messaging.reaction.emoji;
+          normalized.content.reaction.remove = messaging.reaction.action === "unreact";
+        }
+        
+        // POSTBACK (botÃµes, ice breakers)
+        if (messaging.postback) {
+          normalized.event_subtype = "postback";
+          normalized.instagram.ice_breaker.payload = messaging.postback.payload;
+          normalized.content.button.payload = messaging.postback.payload;
+          normalized.content.button.text = messaging.postback.title;
+        }
+      }
+      
+      // COMENTÃRIOS (via changes) - FUNCIONA PARA POSTS, REELS, STORIES, IGTV!
+      const change = entry.changes?.[0];
+      if (change?.field === "comments") {
+        const comment = change.value;
+        normalized.event_type = "comment";
+        normalized.instagram.comment.is_comment = true;
+        normalized.instagram.comment.comment_id = comment.id;
+        normalized.instagram.comment.media_id = comment.media?.id;
+        normalized.instagram.comment.media_type = comment.media?.media_product_type; // FEED, REELS, STORY, IGTV
+        normalized.instagram.comment.parent_comment_id = comment.parent_id;
+        normalized.instagram.comment.permalink = comment.permalink_url;
+        normalized.content.type = "text";
+        normalized.content.text = comment.text;
+        normalized.from.id = comment.from?.id;
+        normalized.from.username = comment.from?.username;
+        normalized.timestamp_ms = comment.created_time * 1000;
+        normalized.timestamp = comment.created_time.toString();
+        
+        // Se Ã© resposta a outro comentÃ¡rio
+        if (comment.parent_id) {
+          normalized.context.has_context = true;
+          normalized.context.is_reply = true;
+          normalized.context.message_id = comment.parent_id;
+        }
+      }
+      
+      // MENÃ‡Ã•ES
+      if (change?.field === "mentions") {
+        const mention = change.value;
+        normalized.event_type = "mention";
+        normalized.instagram.mention.is_mention = true;
+        normalized.instagram.mention.media_id = mention.media_id;
+        normalized.instagram.comment.comment_id = mention.comment_id;
+        normalized.content.type = "text";
+        normalized.content.text = mention.text;
+      }
+      
+      // STORY MENTIONS
+      if (change?.field === "story_insights") {
+        normalized.event_type = "story_mention";
+        normalized.instagram.story.is_story_mention = true;
+      }
+    }
+  }
+  
+  // ========================================
+  // LIMPAR OBJETO (remover campos vazios)
+  // ========================================
+  const cleaned = cleanObject(normalized);
+  
+  // ========================================
+  // DEFINIR ROTEAMENTO (has_media, has_text_only, has_location)
+  // ========================================
+  
+  // LOCALIZAÃ‡ÃƒO
+  if (cleaned.content?.location && Object.keys(cleaned.content.location).length > 0) {
+    cleaned.has_location = true;
+    cleaned.route_to = "location";
+  }
+  
+  // MÃDIA - Qualquer tipo de mÃ­dia (mensagem com mÃ­dia, comentÃ¡rio em reel/post, story, etc)
+  else if (
+    // Tem mÃ­dia na mensagem
+    (cleaned.content?.media && Object.keys(cleaned.content.media).length > 0) ||
+    // OU Ã© comentÃ¡rio em post/reel/story/igtv (tem media_id)
+    cleaned.instagram?.comment?.media_id ||
+    // OU Ã© story reply/mention
+    cleaned.instagram?.story?.media_id ||
+    // OU Ã© menÃ§Ã£o em mÃ­dia
+    cleaned.instagram?.mention?.media_id ||
+    // OU Ã© compartilhamento de mÃ­dia
+    cleaned.instagram?.media_share?.is_share ||
+    // OU tipo de conteÃºdo Ã© mÃ­dia
+    ['image', 'video', 'audio', 'document', 'sticker', 'ig_reel', 'ig_post', 'story'].includes(cleaned.content?.type)
+  ) {
+    cleaned.has_media = true;
+    cleaned.route_to = "media";
+  }
+  
+  // TEXTO PURO - Apenas texto, sem mÃ­dia e sem localizaÃ§Ã£o
+  else if (
+    cleaned.content?.text ||
+    cleaned.content?.type === "text" ||
+    cleaned.content?.button ||
+    cleaned.content?.interactive
+  ) {
+    cleaned.has_text_only = true;
+    cleaned.route_to = "text";
+  }
+  
+  // OUTROS (reaÃ§Ãµes, status, etc) - Considerar como texto
+  else {
+    cleaned.has_text_only = true;
+    cleaned.route_to = "text";
+  }
+  
+  // Sempre manter alguns campos importantes mesmo se estiverem vazios/false
+  if (!cleaned.context) cleaned.context = { has_context: false };
+  if (normalized.platform === "instagram" && !cleaned.instagram) {
+    cleaned.instagram = { is_echo: false };
+  }
+  
+  // ========================================
+  // ADICIONAR OBJETO NORMALIZADO AO ITEM
+  // ========================================
+  item.json = cleaned;
+}
+
+// Retornar todos os items processados
+return $input.all();
+
+
+
+

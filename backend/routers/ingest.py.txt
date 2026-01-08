@@ -1,0 +1,73 @@
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from core.database import get_db
+from core.vector_store import qdrant_client
+from models import RawEvent # Assumes logic defined in models
+import hashlib
+import json
+from datetime import datetime
+from pydantic import BaseModel
+from typing import Dict, Any, Optional
+
+router = APIRouter()
+
+@router.post("/ingest")
+async def ingest_event(
+    event: Dict[str, Any], 
+    db: Session = Depends(get_db)
+):
+    """
+    Ingest Normalized Events.
+    Handles the structure defined in 'normalizador.txt'.
+    """
+    try:
+        # 1. Extract Critical Identifiers safely using the Normalizer structure
+        platform = event.get('platform', 'unknown')
+        event_type = event.get('event_type', 'unknown')
+        
+        # Actor ID: Try normalizer path 'from.id' -> 'from_.id' -> raw fallback
+        actor_data = event.get('from', {})
+        actor_id = actor_data.get('id')
+        if not actor_id:
+             # Fallback for some wpp business cases
+             actor_id = actor_data.get('phone') or 'unknown_actor'
+
+        # Conversation Thread: Context conversation_id -> message_id -> actor_id
+        context = event.get('context', {})
+        conversation_thread = context.get('conversation_id') or event.get('message_id') or actor_id
+        
+        # Content Hash: Use normalized message ID if available for idempotency
+        msg_id = event.get('message_id') or event.get('metadata', {}).get('entry_id') or str(datetime.now().timestamp())
+        unique_str = f"{platform}:{msg_id}"
+        content_hash = hashlib.sha256(unique_str.encode()).hexdigest()
+
+        # 2. Database Insert
+        query = """
+        INSERT INTO raw_events (platform, event_type, actor_id, conversation_thread, content_hash, payload, processing_stage)
+        VALUES (:platform, :event_type, :actor_id, :conversation_thread, :content_hash, :payload, 'pending')
+        RETURNING id
+        """
+
+        try:
+            result = db.execute(query, {
+                "platform": platform,
+                "event_type": event_type,
+                "actor_id": str(actor_id),
+                "conversation_thread": str(conversation_thread),
+                "content_hash": content_hash,
+                "payload": json.dumps(event)
+            })
+            db.commit()
+            event_id = result.fetchone()[0]
+            
+            return {"status": "ingested", "event_id": str(event_id)}
+            
+        except IntegrityError:
+            db.rollback()
+            return {"status": "duplicate", "hash": content_hash}
+
+    except Exception as e:
+        # Log payload for debug in case of parsing error
+        print(f"Ingestion Error Payload: {str(event)[:100]}...") 
+        raise HTTPException(status_code=500, detail=str(e))

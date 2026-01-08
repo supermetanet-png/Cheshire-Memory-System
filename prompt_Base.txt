@@ -1,0 +1,89 @@
+🎯 PROMPT DEFINITIVO 2.0 - ARQUITETURA DE MEMÓRIA "POLY-TRUTH" (MULTI-CONTEXTO)
+
+CONTEXTO GERAL
+Você vai construir um sistema de memória contínua de alta fidelidade que suporta "Verdades Múltiplas" (Poly-Truth). Diferente de sistemas tradicionais que buscam uma única verdade absoluta, este sistema entende que a verdade depende do contexto (ex: Usuário é vegano no contexto "amigos", mas carnívoro no contexto "família").
+Meta de erro < 0.01% na recuperação do contexto correto para a situação correta.
+
+REQUISITOS ARQUITETURAIS CRÍTICOS:
+- Suporte nativo a Escopos de Verdade (`scope_context`)
+- Banco vetorial Qdrant para busca semântica e fingerprinting
+- Detecção de contradição sensível ao contexto (só é contradição se os escopos colidirem)
+- Self-contained via Docker Compose
+
+ARQUITETURA GERAL (7 CAMADAS)
+
+CAMADA 1: API DE INGESTÃO (Normalização)
+Responsabilidade: Receber, normalizar e hashear eventos.
+Tabela PostgreSQL: raw_events
+- id, platform, actor_id, content, scope_hint (novo), processing_stage
+
+CAMADA 2: PIPELINE DE EMBEDDINGS & FINGERPRINTING
+Para cada evento, gerar:
+1. Fingerprint (64D via PCA): Para filtragem rápida e clustering grosseiro.
+2. Semantic Vector (768D): Para precisão e nuances.
+
+CAMADA 3: CLUSTERING & FACT EXTRACTION (A Camada de Nuance)
+Worker deve usar LLM para extrair fatos com ESCOPO.
+
+Prompt de Extração OBRIGATÓRIO:
+"Analise o texto. Extraia fatos atômicos. Para cada fato, determine o ESCOPO SOCIAL ou TEMPORAL onde ele é verdade.
+Ex: 'Com meus pais eu finjo que gosto de quiabo' -> Fato: gosta de quiabo, Confiança: 0.1, Escopo: 'parents_house'.
+Ex: 'Odeio quiabo' -> Fato: gosta de quiabo, Confiança: 0.0, Escopo: 'general/personal'."
+
+Tabela PostgreSQL: atomic_facts
+sql
+CREATE TABLE atomic_facts (
+  id UUID PRIMARY KEY,
+  subject TEXT NOT NULL,
+  predicate TEXT NOT NULL,
+  object TEXT NOT NULL,
+  scope_context TEXT DEFAULT 'general', -- A CHAVE DA POLY-TRUTH
+  fact_type TEXT,
+  confidence FLOAT DEFAULT 0.5,
+  validation_count INT DEFAULT 0,
+  contradiction_count INT DEFAULT 0,
+  source_event_id UUID,
+  is_active BOOLEAN DEFAULT TRUE
+);
+CREATE INDEX idx_facts_scope ON atomic_facts(scope_context);
+
+CAMADA 4: CONSOLIDAÇÃO INTELIGENTE (O Juiz de Contexto)
+Lógica de Contradição Atualizada:
+Ao comparar Fato A e Fato B (mesmo sujeito e predicado, objetos diferentes):
+1. Se `scope_context` for DIFERENTE (ex: "família" vs "amigos") -> NÃO É CONTRADIÇÃO. Ambos coexistem.
+2. Se `scope_context` for IGUAL -> É CONTRADIÇÃO. O mais recente/confiável vence.
+3. Se um for 'general' e o outro específico -> O Específico tem precedência no retrieval quando o contexto é ativado.
+
+CAMADA 5: VALIDATION SIGNALS (Feedback Loop)
+Permitir que o usuário reforce um escopo específico.
+Ex: "Na verdade, eu parei de comer carne até com a família".
+Ação: Update no fato onde scope='family' para confidence=0.0.
+
+CAMADA 6: RETRIEVAL HÍBRIDO E SCOPED
+A busca deve aceitar `context_hints`.
+Se a IA externa disser "Estou falando com o usuário sobre o jantar de domingo com a mãe", o retrieval deve priorizar fatos onde `scope_context IN ('family', 'mother', 'sunday', 'general')`.
+
+CAMADA 7: MANUTENÇÃO (Decaimento Seletivo)
+Fatos com escopo 'general' decaem mais rápido se não reforçados.
+Fatos com escopo específico (ex: 'medical_history', 'legal') são protegidos do esquecimento.
+
+ESTRUTURA DE DADOS JSON PADRÃO DE RETORNO (Retrieval):
+json
+{
+  "query": "...",
+  "context": {
+    "facts": [
+      {
+        "text": "User likes picanha",
+        "scope": "family_bbq",
+        "confidence": 0.95
+      },
+      {
+        "text": "User is vegan",
+        "scope": "yoga_friends",
+        "confidence": 0.8
+      }
+    ],
+    "consolidated_knowledge": [...]
+  }
+}
